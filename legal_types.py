@@ -54,9 +54,32 @@ class Fragment:
     counterparty_id: str | None = None  # optional stable RAG identity, not guessed by LLM
     amended_clauses: tuple[str, ...] = ()
     date_conditions: tuple[DateCondition, ...] = ()
+    start_char: int | None = None
+    end_char: int | None = None
+
+
+class RetrievalLimitError(ValueError):
+    """No useful complete source group fits within top_k; no partial group returned."""
+
+    def __init__(self, required_top_k: int | None = None):
+        if required_top_k is not None and (type(required_top_k) is not int or required_top_k < 1):
+            raise ValueError('required_top_k must be a positive integer or None')
+        self.required_top_k = required_top_k
+        super().__init__('Retrieval requires a larger result limit')
 
 
 class Retriever(Protocol):
+    """Shared synchronous RAG interface; filters are ranking hints, not hard exclusions.
+
+    Return at most top_k distinct chunks with original source text and stable IDs.
+    Include meaning-changing conditions together; raise RetrievalLimitError if no
+    useful complete group fits. Empty results mean a successful search with no hits.
+    Empty queries and invalid top_k raise ValueError; technical failure raises
+    RuntimeError; exhausted time raises TimeoutError. Unknown metadata stays unknown.
+    Optional search_with_deadline(query, filters, top_k, deadline) accepts an absolute
+    time.monotonic() value in this process, using the same result semantics.
+    """
+
     def search(self, query: str, filters: SearchFilters, top_k: int = 8) -> list[Fragment]: ...
 
 

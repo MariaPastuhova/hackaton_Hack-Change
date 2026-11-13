@@ -292,7 +292,7 @@ class EvaluationTests(unittest.TestCase):
             self.assertTrue(manifest['manual_review_required'])
 
     def test_evaluation_keeps_heuristics_separate_from_manual_verdict(self):
-        fragments = MockRAG().search('', None)
+        fragments = MockRAG().search('test query', None)
         case = {'id': 'test', 'question': 'Срок?', 'fragments': fragments,
                 'accepted_statuses': ['answered'], 'expected_document_ids': ['mock-contract'],
                 'review': 'Не golden'}

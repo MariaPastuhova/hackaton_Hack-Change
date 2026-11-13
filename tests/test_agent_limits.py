@@ -51,7 +51,7 @@ class GroundingTests(unittest.TestCase):
 
     def test_invented_filter_does_not_reach_rag(self):
         model = ScriptedModel(analyze={'query': 'ONLY-999', 'filters': {'contract_id': 'ONLY-999'}})
-        rag = RecordingRAG(MockRAG().search('', SearchFilters()))
+        rag = RecordingRAG(MockRAG().search('test query', SearchFilters()))
         result = LegalAgent(rag, model).answer('Какой срок?')
         self.assertEqual(result.status, 'answered')
         self.assertIsNone(rag.calls[0][1].contract_id)
@@ -93,7 +93,7 @@ class GroundingTests(unittest.TestCase):
             def search(self, query, filters, top_k):
                 self.calls.append((query, filters))
                 return [] if filters.contract_id else self.fragments
-        rag = FilterSensitiveRAG(MockRAG().search('', SearchFilters()))
+        rag = FilterSensitiveRAG(MockRAG().search('test query', SearchFilters()))
         model = ScriptedModel(analyze={'query': 'срок', 'filters': {'contract_id': 'TEST-1'},
             'filter_evidence': {'contract_id': 'Договор TEST-1'}})
         result = LegalAgent(rag, model).answer('Договор TEST-1. Какой срок?')
@@ -152,7 +152,7 @@ class CompanyTests(unittest.TestCase):
         self.assertIsNone(filters.counterparty)
 
     def test_alias_is_not_excluded_from_answer(self):
-        fragment = replace(MockRAG().search('', SearchFilters())[0], counterparty='ООО «Альфа-Трейд»')
+        fragment = replace(MockRAG().search('test query', SearchFilters())[0], counterparty='ООО «Альфа-Трейд»')
         q = 'Альфа-Трейд. Какой срок?'
         model = ScriptedModel(analyze={'query': q, 'filters': {'counterparty': 'Альфа-Трейд'},
             'filter_evidence': {'counterparty': 'Альфа-Трейд'}})
@@ -245,7 +245,7 @@ class TemporalTests(unittest.TestCase):
 
     def test_contract_signature_not_used_as_document_as_of(self):
         q = 'Договор подписан 2024-09-03.'
-        fragment = replace(MockRAG().search('', SearchFilters())[0], valid_from='2025-01-01')
+        fragment = replace(MockRAG().search('test query', SearchFilters())[0], valid_from='2025-01-01')
         model = ScriptedModel(analyze=date_analysis('contract_signed', '2024-09-03', q))
         result = LegalAgent(RecordingRAG([fragment]), model).answer(q)
         self.assertEqual(result.status, 'answered')

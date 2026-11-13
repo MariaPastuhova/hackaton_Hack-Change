@@ -22,8 +22,14 @@ def validate_fragment(f):
             date.fromisoformat(value)
     if f.valid_from and f.valid_to and f.valid_from > f.valid_to:
         raise ValueError('Invalid validity interval')
-    if len(f.text) > 20000 or len(f.title) > 1000:
+    if len(f.title) > 1000:
         raise ValueError('RAG fragment too large')
+    if (f.start_char is None) != (f.end_char is None):
+        raise ValueError('Source offsets must both be known or unknown')
+    if f.start_char is not None and (type(f.start_char) is not int
+            or type(f.end_char) is not int or not 0 <= f.start_char < f.end_char
+            or f.end_char - f.start_char != len(f.text)):
+        raise ValueError('Invalid source character range')
     if not isinstance(f.amended_clauses, (tuple, list)) or any(
             not isinstance(c, str) or not c or len(c) > 100 for c in f.amended_clauses):
         raise ValueError('Invalid amended clauses')

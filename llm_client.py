@@ -101,6 +101,17 @@ citations [{chunk_id,quote}], missing_information. Если ничего не п
 }
 
 
+# Apply the same temporal/source semantics to every evidence-based model stage.
+for _stage in ('assess', 'draft', 'verify', 'repair'):
+    TASKS[_stage] += (
+        '\nRAG contract: missing valid_from/valid_to is an UNKNOWN boundary, not '
+        'proof of unlimited validity. Do not infer historical applicability from '
+        'missing metadata, an export date, or the latest version alone. Filters are '
+        'retrieval hints; verify applicability using original text, including '
+        'conditions and exceptions. document_id identifies a concrete document/version. '
+        'Source offsets are technical metadata, not legal clause numbers.')
+
+
 class ProxyLLM:
     def __init__(self, config: ModelConfig):
         integers = (config.retries, config.max_tokens, config.max_request_bytes)

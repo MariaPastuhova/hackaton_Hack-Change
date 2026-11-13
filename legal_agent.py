@@ -4,7 +4,7 @@ import json
 import re
 import time
 from legal_types import (AgentResult, Citation, Fragment, LanguageModel, Message,
-                         Retriever, SearchFilters)
+                         Retriever, SearchFilters, RetrievalLimitError)
 from llm_client import ModelError, DeadlineExceeded
 from agent_policy import (grounded_analysis, user_evidence_texts, missing_codes,
                           missing_labels, clarification_text)
@@ -69,7 +69,7 @@ def validate_candidate(candidate: dict, fragments: list[Fragment]) -> list[str]:
 class LegalAgent:
     def __init__(self, retriever: Retriever, model: LanguageModel, top_k: int = 8,
                  max_context_chars: int = 100000):
-        if not 1 <= top_k <= 30:
+        if type(top_k) is not int or not 1 <= top_k <= 30:
             raise ValueError('top_k must be between 1 and 30')
         self.retriever, self.model, self.top_k = retriever, model, top_k
         if not 1000 <= max_context_chars <= 200000:
@@ -114,17 +114,35 @@ class LegalAgent:
             query = analysis['query']
             fragments: dict[str, Fragment] = {}
             assessment = None
+            search_top_k = self.top_k
             for attempt in range(2):
                 count += 1
                 self._check_deadline(deadline)
                 bounded_search = getattr(self.retriever, 'search_with_deadline', None)
-                found = (bounded_search(query, search_filters, self.top_k, deadline)
-                         if callable(bounded_search) else self.retriever.search(query, search_filters, self.top_k))
+                try:
+                    found = (bounded_search(query, search_filters, search_top_k, deadline)
+                             if callable(bounded_search) and deadline is not None
+                             else self.retriever.search(query, search_filters, search_top_k))
+                except RetrievalLimitError as exc:
+                    self._check_deadline(deadline)
+                    required = exc.required_top_k
+                    larger = required if required is not None else max(16, search_top_k * 2)
+                    if attempt == 0 and search_top_k < larger <= 30:
+                        search_top_k = larger
+                        continue
+                    return AgentResult('insufficient_evidence',
+                        'Для проверки ответа нужна полная группа связанных источников, '
+                        'которая не помещается в лимит поиска. Уточните вопрос.',
+                        search_count=count, verification='retrieval_limit')
                 self._check_deadline(deadline)
-                if not isinstance(found, list) or len(found) > self.top_k:
+                if not isinstance(found, list) or len(found) > search_top_k:
                     raise PipelineError('RAG violated result limit')
+                batch_ids = set()
                 for fragment in found:
                     validate_fragment(fragment)
+                    if fragment.chunk_id in batch_ids:
+                        raise PipelineError('Duplicate source identifier in RAG result')
+                    batch_ids.add(fragment.chunk_id)
                     if fragment.chunk_id in fragments and fragments[fragment.chunk_id] != fragment:
                         raise PipelineError('Conflicting source identifiers')
                     fragments[fragment.chunk_id] = fragment
@@ -197,7 +215,7 @@ class LegalAgent:
             if requested_clarification:
                 return self._clarify(count, missing)
             return self._insufficient(count, ['verification_failed'])
-        except DeadlineExceeded:
+        except (DeadlineExceeded, TimeoutError):
             return AgentResult('insufficient_evidence',
                 'Не удалось завершить проверку ответа в отведённое время.',
                 search_count=count, verification='time_limit')
