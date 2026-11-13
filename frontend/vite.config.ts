@@ -25,7 +25,7 @@ export default defineConfig({
   },
   publicDir: './public',
   server: {
-    // Exposes your dev server and makes it accessible for the devices in the same network.
+    // Listen on all interfaces for access from the local network.
     host: true,
   },
 });
