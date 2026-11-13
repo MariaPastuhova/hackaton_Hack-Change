@@ -1,0 +1,255 @@
+"""Bounded legal assistant pipeline, shared by CSV and web adapters."""
+from dataclasses import asdict
+import json
+import re
+import time
+from legal_types import (AgentResult, Citation, Fragment, LanguageModel, Message,
+                         Retriever, SearchFilters)
+from llm_client import ModelError, DeadlineExceeded
+from agent_policy import (grounded_analysis, user_evidence_texts, missing_codes,
+                          missing_labels, clarification_text)
+from agent_dates import (validate_fragment, applicable, related_fragments,
+                         conflicting_revisions, temporal_missing, condition_state)
+
+
+class PipelineError(ValueError):
+    pass
+
+
+class ContextLimitError(ValueError):
+    pass
+
+
+def strings(value) -> list[str]:
+    if not isinstance(value, list) or any(not isinstance(x, str) for x in value):
+        raise PipelineError('Expected string list')
+    return value
+
+
+def normalize(text: str) -> str:
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+def validate_candidate(candidate: dict, fragments: list[Fragment]) -> list[str]:
+    """Exact quotes after whitespace normalization, with no fuzzy matching."""
+    errors = []
+    index = {f.chunk_id: f for f in fragments}
+    if candidate.get('status') not in ('answered', 'partial'):
+        errors.append('Invalid status')
+    claims = candidate.get('claims')
+    if not isinstance(claims, list) or not claims:
+        return errors + ['No supported claims']
+    if len(claims) > 30:
+        return errors + ['Too many claims']
+    for claim in claims:
+        if not isinstance(claim, dict) or not isinstance(claim.get('text'), str) or not claim['text'].strip():
+            errors.append('Invalid claim')
+            continue
+        citations = claim.get('citations')
+        if not isinstance(citations, list) or not citations:
+            errors.append('Claim has no citations')
+            continue
+        for citation in citations:
+            if not isinstance(citation, dict):
+                errors.append('Invalid citation')
+                continue
+            chunk_id, quote = citation.get('chunk_id'), citation.get('quote')
+            fragment = index.get(chunk_id) if isinstance(chunk_id, str) else None
+            if fragment is None:
+                errors.append('Unknown source')
+            elif not isinstance(quote, str) or not normalize(quote) or normalize(quote) not in normalize(fragment.text):
+                errors.append('Quote is not an exact excerpt of the source')
+    try:
+        strings(candidate.get('missing_information', []))
+    except PipelineError:
+        errors.append('Invalid missing_information')
+    return errors
+
+
+class LegalAgent:
+    def __init__(self, retriever: Retriever, model: LanguageModel, top_k: int = 8,
+                 max_context_chars: int = 100000):
+        if not 1 <= top_k <= 30:
+            raise ValueError('top_k must be between 1 and 30')
+        self.retriever, self.model, self.top_k = retriever, model, top_k
+        if not 1000 <= max_context_chars <= 200000:
+            raise ValueError('max_context_chars must be between 1000 and 200000')
+        self.max_context_chars = max_context_chars
+
+    def _call(self, stage, payload, deadline=None):
+        self._check_deadline(deadline)
+        # The limit covers the complete serialized stage input.
+        if len(json.dumps(payload, ensure_ascii=False)) > self.max_context_chars:
+            raise ContextLimitError('Context limit exceeded')
+        bounded = getattr(self.model, 'complete_with_deadline', None)
+        result = bounded(stage, payload, deadline) if callable(bounded) else self.model.complete(stage, payload)
+        self._check_deadline(deadline)
+        if not isinstance(result, dict):
+            raise PipelineError('Model response must be an object')
+        return result
+
+    @staticmethod
+    def _check_deadline(deadline):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise DeadlineExceeded('Processing time budget exhausted')
+
+    def answer_with_deadline(self, question, history, deadline):
+        return self.answer(question, history, deadline=deadline)
+
+    def answer(self, question: str, history: list[Message] | None = None, *, deadline=None) -> AgentResult:
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError('question must be nonempty')
+        history = list(history or [])
+        if any(not isinstance(m, Message) or m.role not in ('user', 'assistant') or not isinstance(m.content, str) for m in history):
+            raise ValueError('history must contain user/assistant Message objects')
+        if len(question) + sum(len(m.content) for m in history) > 60_000:
+            raise ValueError('Question and history exceed 60000 characters')
+        payload = {'question': question, 'history': [asdict(m) for m in history]}
+        count = 0
+        try:
+            raw = self._call('analyze', payload, deadline)
+            analysis, grounded_filters, fallback_query = grounded_analysis(
+                raw, question, user_evidence_texts(question, history))
+            search_filters = grounded_filters
+            query = analysis['query']
+            fragments: dict[str, Fragment] = {}
+            assessment = None
+            for attempt in range(2):
+                count += 1
+                self._check_deadline(deadline)
+                bounded_search = getattr(self.retriever, 'search_with_deadline', None)
+                found = (bounded_search(query, search_filters, self.top_k, deadline)
+                         if callable(bounded_search) else self.retriever.search(query, search_filters, self.top_k))
+                self._check_deadline(deadline)
+                if not isinstance(found, list) or len(found) > self.top_k:
+                    raise PipelineError('RAG violated result limit')
+                for fragment in found:
+                    validate_fragment(fragment)
+                    if fragment.chunk_id in fragments and fragments[fragment.chunk_id] != fragment:
+                        raise PipelineError('Conflicting source identifiers')
+                    fragments[fragment.chunk_id] = fragment
+                # Empty or incompatible results trigger one unfiltered recovery search.
+                if attempt == 0 and not applicable(list(fragments.values()), grounded_filters):
+                    query, search_filters = fallback_query, SearchFilters()
+                    continue
+                assessment = self._call('assess', {**payload, 'analysis': analysis,
+                    'documents': [asdict(f) for f in fragments.values()], 'search_allowed': attempt == 0}, deadline)
+                decision = assessment.get('decision')
+                if decision not in ('answer', 'partial', 'search', 'clarify', 'insufficient'):
+                    raise PipelineError('Invalid assessment')
+                if decision == 'search' and attempt == 0:
+                    query = assessment.get('query')
+                    if not isinstance(query, str) or not query.strip():
+                        raise PipelineError('Invalid follow-up query')
+                    continue
+                break
+            missing = missing_codes(assessment.get('missing_information', []))
+            requested_clarification = decision == 'clarify'
+            if decision == 'clarify':
+                # Selected evidence can support a partial answer alongside clarification.
+                ids = assessment.get('selected_chunk_ids', [])
+                if not isinstance(ids, list) or not ids or any(not isinstance(i, str) or i not in fragments for i in ids):
+                    return self._clarify(count, missing)
+                decision = 'partial'
+            if decision not in ('answer', 'partial'):
+                return self._insufficient(count, missing)
+            selected_ids = strings(assessment.get('selected_chunk_ids', []))
+            if not selected_ids or any(i not in fragments for i in selected_ids):
+                raise PipelineError('Invalid selected sources')
+            selected = related_fragments([fragments[i] for i in dict.fromkeys(selected_ids)],
+                                         list(fragments.values()))
+            # Recovery relaxes retrieval filters while retaining grounded answer constraints.
+            selected = applicable(selected, grounded_filters)
+            if not selected:
+                return self._insufficient(count, ['relevant_clause'])
+            if conflicting_revisions(selected):
+                return self._clarify(count, [grounded_filters.validity_event or 'legal_as_of'])
+            drafting = {**payload, 'analysis': analysis, 'assessment': assessment,
+                        'documents': [asdict(f) for f in selected],
+                        'date_applicability': {f.chunk_id: condition_state(f, grounded_filters)[0] for f in selected}}
+            candidate = self._call('draft', drafting, deadline)
+            for attempt in range(2):
+                errors = validate_candidate(candidate, selected)
+                if decision == 'partial' and candidate.get('status') == 'answered':
+                    candidate['status'] = 'partial'
+                if not errors:
+                    retained, required_dates = [], []
+                    for claim in candidate['claims']:
+                        required = temporal_missing({'claims': [claim]}, selected, grounded_filters)
+                        if required:
+                            required_dates.extend(required)
+                        else:
+                            retained.append(claim)
+                    if required_dates:
+                        missing = missing_codes(missing + required_dates)
+                        if not retained:
+                            return self._clarify(count, missing)
+                        candidate = {**candidate, 'claims': retained, 'status': 'partial',
+                            'missing_information': missing_codes(candidate.get('missing_information', []) + missing)}
+                    verification = self._call('verify', {**drafting, 'candidate': candidate}, deadline)
+                    issues = strings(verification.get('issues', []))
+                    if verification.get('supported') is not True or issues:
+                        errors = issues or ['Semantic verification failed']
+                if not errors:
+                    return self._render(candidate, selected, count, missing)
+                if attempt == 0:
+                    candidate = self._call('repair', {**drafting, 'candidate': candidate, 'issues': errors}, deadline)
+            if requested_clarification:
+                return self._clarify(count, missing)
+            return self._insufficient(count, ['verification_failed'])
+        except DeadlineExceeded:
+            return AgentResult('insufficient_evidence',
+                'Не удалось завершить проверку ответа в отведённое время.',
+                search_count=count, verification='time_limit')
+        except ContextLimitError:
+            return AgentResult('insufficient_evidence',
+                'Объём данных превышает лимит обработки. Уточните вопрос или сократите историю диалога.',
+                search_count=count, verification='context_limit')
+        except (ModelError, PipelineError, ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError):
+            # Technical failures return a fixed message without exception details.
+            return AgentResult('insufficient_evidence',
+                'Не удалось завершить проверку ответа из-за технической ошибки. Повторите запрос позже.',
+                search_count=count, verification='technical_error')
+
+    @staticmethod
+    def _clarify(count, codes):
+        return AgentResult('needs_clarification', clarification_text(codes),
+                           missing_information=missing_labels(codes), search_count=count,
+                           verification='template_checked')
+
+    @staticmethod
+    def _insufficient(count, missing):
+        missing = missing_labels(missing)
+        answer = 'В найденных документах недостаточно оснований для подтверждённого ответа.'
+        if missing:
+            answer += ' Не хватает: ' + '; '.join(missing)
+        return AgentResult('insufficient_evidence', answer[:10000],
+                           missing_information=missing, search_count=count, verification='template_checked')
+
+    @staticmethod
+    def _render(candidate, fragments, count, missing):
+        index = {f.chunk_id: f for f in fragments}
+        used, citations, lines = {}, [], []
+        for claim in candidate['claims']:
+            refs = []
+            for c in claim['citations']:
+                f = index[c['chunk_id']]
+                used[f.chunk_id] = f
+                citations.append(Citation(f.chunk_id, c['quote']))
+                label = f.title + (f', п. {f.clause}' if f.clause else '')
+                label += f' [источник {f.chunk_id}]'
+                if label not in refs:
+                    refs.append(label)
+            lines.append(claim['text'].strip() + ' (' + '; '.join(refs) + ')')
+        raw_missing = candidate.get('missing_information', [])
+        codes = missing_codes(missing + raw_missing)
+        if raw_missing and not missing_codes(raw_missing):
+            codes = missing_codes(codes + ['other'])
+        missing = missing_labels(codes)
+        if missing:
+            lines.append('Не хватает данных: ' + '; '.join(missing))
+        answer = '\n'.join(lines)
+        if len(answer) > 10000:
+            raise PipelineError('Answer exceeds submission limit')
+        return AgentResult('partial' if missing else candidate['status'], answer,
+                           list(used.values()), citations, missing, count, 'passed')
