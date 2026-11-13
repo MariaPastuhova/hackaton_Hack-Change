@@ -1,0 +1,5 @@
+# Platform-compatible dependencies for the HTTP adapter.
+# Core agent, proxy client and CSV processing use the standard library.
+fastapi==0.143.2
+uvicorn==0.54.0
+pydantic==2.14.2
