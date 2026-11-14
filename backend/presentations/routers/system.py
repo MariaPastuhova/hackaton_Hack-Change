@@ -1,7 +1,5 @@
 from __future__ import annotations
 from fastapi import APIRouter
-from sqlalchemy import text
-from infrastructure.postgres.connection import get_engine
 
 
 router = APIRouter(prefix="/system", tags=["system"])
@@ -16,11 +14,8 @@ async def health():
 
 
 @router.get("/ready")
-async def ready():
+async def ready() -> dict[str, bool]:
     """
     readiness-probe
     """
-    engine = get_engine()
-    async with engine.connect() as conn:
-        await conn.execute(text("SELECT 1"))
     return {"ready": True}
