@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import tempfile
 import time
+import sys
+import types
 import unittest
 from unittest.mock import patch
 
@@ -44,7 +46,10 @@ class AgentConfigTests(unittest.TestCase):
                     agent.model = ScriptedModel()
                     self.assertEqual(agent.answer('Срок?').verification, 'passed')
                     self.assertEqual(rag.limits, [expected])
-                with patch('submission.solution.retriever_factory') as load:
+                module = types.ModuleType('rag.config')
+                module.resolve_kb_path = lambda data_dir, explicit_path=None: data_dir / 'knowledge-base.zip'
+                with patch.dict(sys.modules, {'rag.config': module}), \
+                        patch('submission.solution.retriever_factory') as load:
                     self.assertFalse(preflight(root, questions)['index_initialized'])
                     load.return_value.assert_not_called()
                 self.assertEqual(os.environ['TOP_K'], '40')

@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import types
 from contextlib import redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
@@ -52,8 +53,27 @@ class ServerRuntimeTests(unittest.TestCase):
         self.assertEqual(config.temperature, 0)
 
     def test_invalid_factory_specification_rejected(self):
-        for value in ('other.module:build', 'factory', 'factory:', 'factory:1'):
+        for value in ('other..module:build', '1module:build', 'factory', 'factory:', 'factory:1'):
             with patch.dict(os.environ, {'RETRIEVER_FACTORY': value}), self.assertRaises(ValueError):
+                retriever_factory()
+
+    def test_package_factory_loads_and_is_called_exactly_once(self):
+        module = types.ModuleType('fixture.factory')
+        from unittest.mock import Mock
+        rag = Mock(spec=['search', 'close'])
+        module.create_retriever = Mock(return_value=rag)
+        with patch.dict(sys.modules, {'fixture.factory': module}), patch.dict(os.environ, {
+                'RETRIEVER_FACTORY': 'fixture.factory:create_retriever',
+                'LLM_BASE_URL': 'http://unused.invalid', 'LLM_API_KEY': 'key', 'LLM_MODEL': 'model'}, clear=True):
+            deadline = time.monotonic() + 10
+            agent = create_server_agent('explicit-data', deadline)
+            self.assertIs(agent.retriever, rag)
+            module.create_retriever.assert_called_once_with(data_dir=Path('explicit-data'), deadline=deadline)
+            rag.close.assert_not_called()
+
+    def test_missing_package_factory_is_an_import_error(self):
+        with patch.dict(os.environ, {'RETRIEVER_FACTORY': 'missing_package.factory:build'}):
+            with self.assertRaises(ModuleNotFoundError):
                 retriever_factory()
 
     def test_expired_startup_budget_does_not_initialize_index(self):
@@ -107,6 +127,12 @@ class ServerRuntimeTests(unittest.TestCase):
                 shutil.copy2(source / 'legal_types.py', root)
                 shutil.copytree(source / 'backend' / 'agent', root / 'agent')
                 shutil.copytree(source / 'submission', root / 'submission')
+                (root / 'rag').mkdir()
+                (root / 'rag' / '__init__.py').touch()
+                (root / 'rag' / 'config.py').write_text(
+                    'def resolve_kb_path(data_dir, explicit_path=None):\n'
+                    '    assert (data_dir / "knowledge-base").is_dir()\n'
+                    '    return data_dir / "knowledge-base"\n', encoding='utf-8')
                 (root / 'fixture_retriever.py').write_text(
                     'from agent.mock import MockRAG\n'
                     'class FixtureRetriever:\n'

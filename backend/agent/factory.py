@@ -20,15 +20,23 @@ def create_agent(*, retriever=None, allow_mock=False):
 
 
 def retriever_factory():
-    """Load the production factory; the module must be shipped in the ZIP root."""
+    """Accept package paths locally and the default root module in platform exports."""
     target = os.getenv('RETRIEVER_FACTORY', 'rag_retriever:create_retriever').strip()
     module_name, separator, name = target.partition(':')
-    if not separator or not module_name.isidentifier() or not name.isidentifier():
-        raise ValueError('RETRIEVER_FACTORY must be module:function with a root-level module')
+    if (not separator or not all(part.isidentifier() for part in module_name.split('.'))
+            or not name.isidentifier()):
+        raise ValueError('RETRIEVER_FACTORY must be module:function with valid identifiers')
     factory = getattr(importlib.import_module(module_name), name)
     if not callable(factory):
         raise TypeError('Retriever factory must be callable')
     return factory
+
+
+def close_retriever(retriever):
+    """Optional lifecycle hook, outside the shared Retriever protocol."""
+    close = getattr(retriever, 'close', None)
+    if callable(close):
+        close()
 
 
 def create_server_agent(data_dir, deadline):
@@ -40,11 +48,15 @@ def create_server_agent(data_dir, deadline):
     if time.monotonic() >= deadline:
         raise TimeoutError('Startup time budget exhausted')
     retriever = factory(data_dir=Path(data_dir), deadline=deadline)
-    # Do not import local synthetic data in the production path.
-    mock_module = sys.modules.get(__package__ + '.mock')
-    mock_type = getattr(mock_module, 'MockRAG', ())
-    if not callable(getattr(retriever, 'search', None)) or isinstance(retriever, mock_type):
-        raise TypeError('Production factory must return a real Retriever')
-    if time.monotonic() >= deadline:
-        raise TimeoutError('Startup time budget exhausted')
-    return LegalAgent(retriever, model, config.retrieval_top_k)
+    try:
+        # Do not import local synthetic data in the production path.
+        mock_module = sys.modules.get(__package__ + '.mock')
+        mock_type = getattr(mock_module, 'MockRAG', ())
+        if not callable(getattr(retriever, 'search', None)) or isinstance(retriever, mock_type):
+            raise TypeError('Production factory must return a real Retriever')
+        if time.monotonic() >= deadline:
+            raise TimeoutError('Startup time budget exhausted')
+        return LegalAgent(retriever, model, config.retrieval_top_k)
+    except Exception:
+        close_retriever(retriever)
+        raise
