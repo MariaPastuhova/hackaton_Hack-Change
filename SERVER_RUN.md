@@ -69,11 +69,26 @@ submission/requirements.txt содержит разрешённые версии
 ядро и CSV используют стандартную библиотеку. Зависимости RAG сверить отдельно;
 backend/requirements.txt целиком в сабмит не копировать.
 
-Ответственному за развёртывание: Dockerfile остаётся в backend, но build context
-нужен корневой. Явно копировать backend/requirements.txt, backend/ и legal_types.py.
-При bind-mount ./backend:/app добавить readonly mount ./legal_types.py:/app/legal_types.py,
-поскольку bind скрывает файл из образа. Отдельно проверить образ и dev-режим.
-Текущие Docker-настройки ещё не обновлены. Postgres возвращать не требуется.
+Backend собирается из корня репозитория по backend/Dockerfile. В /app копируются
+backend/requirements.txt, содержимое backend/ и общий корневой legal_types.py.
+В dev-режиме сохраняется bind-mount ./backend:/app и добавлен отдельный readonly
+mount ./legal_types.py:/app/legal_types.py, поскольку bind скрывает файлы образа.
+Единственный редактируемый исходник контракта — legal_types.py в корне.
+
+Проверка без RAG и настроенного агента (из корня, с локальным .env):
+
+```bash
+docker compose config --quiet
+docker compose build backend
+docker run --rm --network none --entrypoint python "$(docker compose config --images backend)" -c 'import main, legal_types; print(legal_types.__file__)'
+docker compose up -d --no-deps --wait --wait-timeout 60 backend
+docker compose exec -T backend python -c 'import main, legal_types; print(legal_types.__file__)'
+docker compose exec -T backend python -c 'import json, urllib.request; print({p: json.load(urllib.request.urlopen("http://127.0.0.1:8000" + p, timeout=5)) for p in ("/system/health", "/system/ready")})'
+```
+
+Ожидаются /app/legal_types.py, ответы health {"status":"ok"} и ready {"ready":true}.
+POST /chat без настроенного агента возвращает 503. Эти проверки не требуют RAG
+и не обращаются к модели. Postgres не требуется.
 
 ## Время и диагностика
 
