@@ -49,7 +49,7 @@ class ServerRuntimeTests(unittest.TestCase):
                 'LLM_API_KEY': 'key', 'LLM_MODEL': 'model', 'MAX_TOKENS': 'MAX_TOKENS',
                 'TEMPERATURE': 'TEMPERATURE'}, clear=True):
             config = ModelConfig.from_env()
-        self.assertEqual(config.max_tokens, 3000)
+        self.assertEqual(config.max_tokens, 2048)
         self.assertEqual(config.temperature, 0)
 
     def test_invalid_factory_specification_rejected(self):
@@ -133,12 +133,18 @@ class ServerRuntimeTests(unittest.TestCase):
                     'def resolve_kb_path(data_dir, explicit_path=None):\n'
                     '    assert (data_dir / "knowledge-base").is_dir()\n'
                     '    return data_dir / "knowledge-base"\n', encoding='utf-8')
-                (root / 'fixture_retriever.py').write_text(
+                (root / 'fixture').mkdir()
+                (root / 'fixture' / '__init__.py').touch()
+                (root / 'fixture' / 'factory.py').write_text(
+                    'from pathlib import Path\n'
                     'from agent.mock import MockRAG\n'
                     'class FixtureRetriever:\n'
                     '    def search(self, query, filters, top_k=8):\n'
                     '        return MockRAG().search(query, filters, top_k)\n'
+                    '    def close(self):\n'
+                    '        with Path("close_calls").open("a") as f: f.write("1")\n'
                     'def create_retriever(*, data_dir, deadline):\n'
+                    '    with Path("factory_calls").open("a") as f: f.write("1")\n'
                     '    return FixtureRetriever()\n', encoding='utf-8')
                 (root / 'data' / 'knowledge-base').mkdir(parents=True)
                 with (root / 'data' / 'questions.csv').open('w', encoding='utf-8-sig', newline='') as f:
@@ -149,8 +155,10 @@ class ServerRuntimeTests(unittest.TestCase):
                 env = {k: v for k, v in os.environ.items() if not k.startswith(('LLM_', 'OPENAI_'))}
                 env.update(LLM_BASE_URL=f'http://127.0.0.1:{server.server_port}/v1',
                            LLM_API_KEY='test-secret-not-for-logs', LLM_MODEL='fixture-model',
-                           RETRIEVER_FACTORY='fixture_retriever:create_retriever',
-                           TOP_K='8', DATA_DIR='data', MAX_TOKENS='1000', TEMPERATURE='0')
+                           RETRIEVER_FACTORY='fixture.factory:create_retriever',
+                           TOP_K='40', AGENT_RETRIEVAL_TOP_K='8', RAG_KB_PATH='',
+                           RAG_CONTEXT_TOKENS='64000', LLM_CONTEXT_WINDOW='1000000',
+                           DATA_DIR='data', MAX_TOKENS='1000', TEMPERATURE='0')
                 env.pop('PYTHONPATH', None)
                 def run(*args):
                     return subprocess.run([sys.executable, '-X', 'utf8', '-m', 'submission.solution', *args],
@@ -161,11 +169,14 @@ class ServerRuntimeTests(unittest.TestCase):
                 self.assertFalse(json.loads(check.stdout)['model_called'])
                 self.assertEqual(requests, [])
                 self.assertFalse((root / 'submission.csv').exists())
+                self.assertFalse((root / 'factory_calls').exists())
                 completed = run('--time-budget', '15')
                 self.assertEqual(completed.returncode, 0, completed.stderr)
                 stats = json.loads(completed.stdout)
                 self.assertEqual(stats['technical_errors'], 0)
                 self.assertEqual(stats['attempted'], 2)
+                self.assertEqual((root / 'factory_calls').read_text(), '1')
+                self.assertEqual((root / 'close_calls').read_text(), '1')
                 with (root / 'submission.csv').open(encoding='utf-8', newline='') as f:
                     reader = csv.DictReader(f)
                     self.assertEqual(reader.fieldnames, ['id', 'answer'])

@@ -16,7 +16,7 @@ def create_agent(*, retriever=None, allow_mock=False):
             raise RuntimeError('Real RAG not connected. Supply retriever explicitly; mocks are local-only.')
         from .mock import MockRAG
         retriever = MockRAG(os.getenv('MOCK_RAG_SCENARIO', 'found'))
-    return LegalAgent(retriever, ProxyLLM(ModelConfig.from_env()), config.retrieval_top_k)
+    return LegalAgent(retriever, ProxyLLM(ModelConfig.from_env()), config=config)
 
 
 def retriever_factory():
@@ -56,7 +56,7 @@ def create_server_agent(data_dir, deadline):
             raise TypeError('Production factory must return a real Retriever')
         if time.monotonic() >= deadline:
             raise TimeoutError('Startup time budget exhausted')
-        return LegalAgent(retriever, model, config.retrieval_top_k)
+        return LegalAgent(retriever, model, config=config)
     except Exception:
         close_retriever(retriever)
         raise

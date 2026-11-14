@@ -87,6 +87,7 @@ def prepare_manifest(cases):
 class CountingModel:
     def __init__(self, model):
         self.model, self.stages = model, []
+        self.config = getattr(model, 'config', None)
 
     def complete_with_deadline(self, stage, payload, deadline):
         self.stages.append(stage)

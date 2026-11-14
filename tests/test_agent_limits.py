@@ -11,6 +11,7 @@ from unittest.mock import patch
 from agent.policy import grounded_analysis, same_company, user_evidence_texts, date_in_text
 from agent.dates import related_fragments, validate_fragment
 from agent.service import LegalAgent
+from agent.config import AgentConfig
 from legal_types import Fragment, SearchFilters, Message, DateCondition
 from agent.llm_client import ModelConfig, ProxyLLM, ModelError
 from agent.mock import MockRAG
@@ -282,24 +283,28 @@ class ServiceOutputTests(unittest.TestCase):
 
 
 class ContextTests(unittest.TestCase):
-    def test_many_fragments_stop_before_assessment(self):
+    def test_exhausted_context_attempts_stop_before_assessment(self):
         fragments = [Fragment(str(i), str(i), 'Title', 'x' * 19000) for i in range(8)]
         model = ScriptedModel()
-        result = LegalAgent(RecordingRAG(fragments), model).answer('Срок?')
+        result = LegalAgent(RecordingRAG(fragments), model,
+                            config=AgentConfig(rag_context_tokens=5000)).answer('Срок?')
         self.assertEqual(result.verification, 'context_limit')
+        self.assertEqual(result.search_count, 2)
         self.assertEqual([s for s, _ in model.calls], ['analyze'])
 
     def test_metadata_is_included_in_context_budget(self):
         fragments = [Fragment(str(i), str(i), 't' * 900, 'x') for i in range(8)]
         model = ScriptedModel()
-        result = LegalAgent(RecordingRAG(fragments), model, max_context_chars=3000).answer('Срок?')
+        result = LegalAgent(RecordingRAG(fragments), model,
+                            config=AgentConfig(rag_context_tokens=500)).answer('Срок?')
         self.assertEqual(result.verification, 'context_limit')
         self.assertEqual(len(model.calls), 1)
 
     def test_candidate_and_repair_context_are_also_bounded(self):
-        draft = candidate('x' * 8000)
+        draft = candidate('x' * 40000)
         model = ScriptedModel(draft=draft)
-        result = LegalAgent(MockRAG(), model, max_context_chars=4000).answer('Срок?')
+        result = LegalAgent(MockRAG(), model,
+                            config=AgentConfig(llm_context_window=12000)).answer('Срок?')
         self.assertEqual(result.verification, 'context_limit')
         self.assertNotIn('verify', [s for s, _ in model.calls])
 

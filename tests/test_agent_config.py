@@ -63,3 +63,19 @@ class AgentConfigTests(unittest.TestCase):
                              lambda: preflight('data', 'questions.csv')):
                     with self.assertRaisesRegex(ValueError, 'AGENT_RETRIEVAL_TOP_K'):
                         call()
+
+    def test_context_settings_reach_both_factories_and_preflight(self):
+        env = {**MODEL_ENV, 'LLM_CONTEXT_WINDOW': '80000', 'RAG_CONTEXT_TOKENS': '16000'}
+        with patch.dict(os.environ, env, clear=True):
+            for server in (False, True):
+                rag = RecordingRetriever()
+                with patch('agent.factory.retriever_factory', return_value=lambda **kw: rag):
+                    agent = (create_server_agent('data', time.monotonic() + 5) if server
+                             else create_agent(retriever=rag))
+                self.assertEqual(agent.config.llm_context_window, 80000)
+                self.assertEqual(agent.config.rag_context_tokens, 16000)
+            for name in ('LLM_CONTEXT_WINDOW', 'RAG_CONTEXT_TOKENS'):
+                for value in ('0', '-1', '1.5', 'invalid'):
+                    with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}):
+                        with self.assertRaises(ValueError):
+                            preflight('missing', 'missing.csv')

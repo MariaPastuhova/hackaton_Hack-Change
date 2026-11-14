@@ -31,11 +31,14 @@
 6. Деградацию реранкера и dense-ветки без потери работающего поиска.
 
 Проверки агента используют моки; они не подтверждают поведение будущего индекса.
-Токенный бюджет и отбор полных групп при переполнении контекста остаются задачами агента.
+Оценочный токенный бюджет реализован: полный ввод каждого этапа, резерв выхода,
+запас и UTF-8 HTTP-тело. При переполнении агент повторяет поиск с меньшим top_k,
+если свободен второй вызов. Целые группы выбирает RAG. До интеграции требуется
+измерить оценку на прокси и предоставить общий rag.config.resolve_kb_path.
 
 ## Проверки перед выпуском
 
-~~~powershell
+~~~bash
 git status --short
 PYTHONPATH=.:backend python3 -m unittest discover -s tests -v
 PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --prepare-only
@@ -46,18 +49,22 @@ git diff --check
 Исправления выполняются в fix/legal-agent-pre-rag; публикация — отдельным pull request в main.
 Сгенерированные отчёты, CSV, .env, кеши и виртуальные окружения исключаются из коммитов.
 
-Рекомендуемая группировка изменений:
+Группировка исправлений:
 
 | Коммит | Состав |
 |---|---|
-| feat: add legal agent pipeline and CSV adapter | Модули агента, адаптеры, зависимости, базовые тесты |
-| test: add evaluation cases and agent handoff docs | Набор оценки, расширенные тесты, документация |
+| refactor: move legal agent into development packages | Перенос модулей и адаптеров, пути evaluation, документация |
+| fix: separate agent retrieval limit from RAG TOP_K | Общий AgentConfig и независимый лимит выдачи |
+| fix: retain complete retrieved evidence through verification | Полные комплекты и отдельная оценка применимости |
+| fix: reject invalid proxy ports before requests | Проверка URL до сети |
+| fix: support package retrievers and close CSV resources | Пакетная фабрика, resolver и жизненный цикл |
+| feat: budget full agent context and bound retrieval retries | Бюджет этапов, замена комплектов и общий лимит попыток |
 
 После проверки staged diff:
 
-~~~powershell
+~~~bash
 git commit -m "Описание изменения"
-git push -u origin feature/legal-agent
+git push -u origin fix/legal-agent-pre-rag
 ~~~
 
 Имя origin и права записи проверяются в конфигурации репозитория.
@@ -68,7 +75,7 @@ git push -u origin feature/legal-agent
 - Подтверждена совместимость клиента с прокси платформы.
 - CSV содержит все входные ID и непустые ответы допустимой длины.
 - Измерено время полного запуска с учётом индексации и повторов API.
-- Нужные Python-модули и submission/requirements.txt находятся в корне ZIP.
+- Нужные Python-модули и requirements.txt, экспортированный из submission/, находятся в корне ZIP.
 - Зависимости соответствуют разрешённому списку платформы.
 - В архиве отсутствуют секреты, отчёты и посторонние компоненты приложения.
 

@@ -22,7 +22,7 @@
 
 ## Проверки агента
 
-~~~powershell
+~~~bash
 PYTHONPATH=.:backend python3 -m unittest discover -s tests -v
 PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --prepare-only
 ~~~

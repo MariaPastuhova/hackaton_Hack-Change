@@ -27,7 +27,7 @@ knowledge-base.zip, kb.zip, knowledge_base.zip, затем распакован�
 
 ## Проверки
 
-```powershell
+```bash
 PYTHONPATH=.:backend python3 -m unittest discover -s tests -q
 ```
 
@@ -36,9 +36,9 @@ PYTHONPATH=.:backend python3 -m unittest discover -s tests -q
 
 В серверном окружении с предоставленными настройками:
 
-```powershell
-PYTHONPATH=.:backend python3 -m submission.solution --check
-PYTHONPATH=.:backend python3 -m submission.solution
+```bash
+PYTHONPATH=.:backend RETRIEVER_FACTORY=rag.factory:create_retriever python3 -m submission.solution --check
+PYTHONPATH=.:backend RETRIEVER_FACTORY=rag.factory:create_retriever python3 -m submission.solution
 ```
 
 --check проверяет конфигурацию клиента и AgentConfig (AGENT_RETRIEVAL_TOP_K: 8,
@@ -56,6 +56,7 @@ TOP_K=40 — внутренний лимит кандидатов RAG; аген�
 карте модулей с переписыванием импортов через AST. Например:
 agent/service.py → legal_agent.py, agent/policy.py → agent_policy.py,
 agent/dates.py → agent_dates.py, agent/config.py → agent_config.py,
+agent/context.py → agent_context.py,
 agent/llm_client.py → llm_client.py, agent/factory.py → agent_factory.py,
 agent/checkpoints.py → agent_io.py, rag/factory.py → rag_retriever.py.
 Общий legal_types.py копируется из единственного исходника; solution.py и
@@ -107,5 +108,16 @@ Retriever должен соблюдать те же правила. Полный
 4. Разобрать ответы и источники, разделяя ошибки поиска и генерации.
 5. Измерить длительность индексации и полного запуска до изменения параллелизма.
 
-Токенный бюджет и отбор целых групп при переполнении остаются отдельной задачей.
-Существующий символьный предел возвращает контролируемый технический результат.
+## Бюджет генератора
+
+AgentConfig читает LLM_CONTEXT_WINDOW=1000000, RAG_CONTEXT_TOKENS=64000 и
+AGENT_RETRIEVAL_TOP_K=8. ModelConfig использует MAX_TOKENS=2048 и TEMPERATURE=0,
+сохраняя LLM_TIMEOUT=45 и LLM_RETRIES=2. LLM_MAX_REQUEST_BYTES=512000 задаёт
+дополнительный предел фактического UTF-8 HTTP-тела до отправки.
+
+Учитывается полный ввод каждого этапа, включая системные инструкции, метаданные,
+candidate и issues, резерв выхода и запас max(1024, 10% оценки входа). Оценка —
+один токен на три UTF-8 байта; это эвристика, которую нужно измерить на прокси.
+При переполнении агент может повторить тот же поиск с меньшим top_k, заменяя
+весь прежний комплект; текст не режется. Все виды повторов поиска расходуют
+общий лимит двух вызовов на ответ и сохраняют исходный абсолютный deadline.

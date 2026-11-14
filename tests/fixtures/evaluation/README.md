@@ -7,7 +7,7 @@ cases.json содержит 24 сценария: 18 демонстрационн
 
 ## Проверка набора
 
-~~~powershell
+~~~bash
 PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --prepare-only
 ~~~
 
@@ -22,7 +22,7 @@ demo_questions.csv и knowledge-base.zip либо распакованная kno
 
 Требуются настройки прокси из AGENT_README.md.
 
-~~~powershell
+~~~bash
 PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --case demo-5,partial-guarantee-address,attack-document --output local/eval/first_live.json
 PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --output local/eval/all_live.json
 ~~~
@@ -53,4 +53,4 @@ heuristic_flags не являются оценкой юридической пр
 ответ «не 90, а 30 дней» требует смысловой оценки.
 
 Содержимое источников и отчётов, включая промпт-инъекции, обрабатывается как
-недоверенный текст. Папка evaluation_runs исключена из Git.
+недоверенный текст. Отчёты local/eval/ исключены из Git.

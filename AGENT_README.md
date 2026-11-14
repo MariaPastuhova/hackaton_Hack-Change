@@ -14,6 +14,7 @@
 | backend/agent/llm_client.py | Клиент OpenAI-совместимого API и инструкции этапов |
 | backend/agent/factory.py | Сборка агента с переданной реализацией поиска |
 | backend/agent/config.py | Явные настройки агента и общий разбор окружения |
+| backend/agent/context.py | Оценка токенов и бюджета полного ввода этапа |
 | backend/agent/checkpoints.py | Атомарная запись результатов с ограниченными повторами |
 | backend/agent/mock.py | Синтетические поисковые результаты для тестирования |
 | submission/solution.py | Чтение questions.csv и запись submission.csv |
@@ -119,9 +120,12 @@ specification_signed / gt / 2024-10-01 с выдержкой из докумен
 | Адрес API | LLM_BASE_URL, BASE_URL, OPENAI_BASE_URL |
 | Ключ | LLM_API_KEY, OPENAI_API_KEY |
 | Модель | LLM_MODEL, OPENAI_MODEL, GEN_MODEL |
-| Генерация | TEMPERATURE: 0; MAX_TOKENS: 3000 |
+| Генерация | TEMPERATURE: 0; MAX_TOKENS: 2048 |
 | HTTP | LLM_TIMEOUT: 45 секунд; LLM_RETRIES: 2, максимум 3 |
+| Размер HTTP-тела | LLM_MAX_REQUEST_BYTES: 512000, диапазон 1024–2000000 |
 | Итоговая выдача агенту | AGENT_RETRIEVAL_TOP_K: 8, допустимо 1–30 |
+| Окно генератора | LLM_CONTEXT_WINDOW: 1000000 токенов |
+| Бюджет источников | RAG_CONTEXT_TOKENS: 64000 токенов |
 
 TOP_K принадлежит RagConfig и задаёт кандидатов каждой первичной ветки поиска
 (принято 40). Агент его не читает. AGENT_RETRIEVAL_TOP_K ограничивает весь конечный
@@ -135,8 +139,8 @@ TOP_K принадлежит RagConfig и задаёт кандидатов ка
 
 Консольный запуск с синтетическими источниками:
 
-~~~powershell
-$env:MOCK_RAG_SCENARIO = 'found'
+~~~bash
+export MOCK_RAG_SCENARIO=found
 PYTHONPATH=.:backend python3 -m scripts.agent_demo
 ~~~
 
@@ -145,7 +149,7 @@ PYTHONPATH=.:backend python3 -m scripts.agent_demo
 
 ## CSV
 
-~~~powershell
+~~~bash
 PYTHONPATH=.:backend python3 -m submission.solution
 ~~~
 
@@ -163,8 +167,8 @@ PYTHONPATH=.:backend python3 -m submission.solution
 
 Локальный запуск с синтетическим поиском:
 
-~~~powershell
-PYTHONPATH=.:backend python3 -m submission.solution --mock --input path\questions.csv --output mock_output.csv
+~~~bash
+PYTHONPATH=.:backend python3 -m submission.solution --mock --input path/questions.csv --output mock_output.csv
 ~~~
 
 Для платформы реализация поиска подключается в submission.solution.build_agent().
@@ -201,14 +205,31 @@ POST /chat:
 |---|---|
 | Вопрос и история | 60000 символов |
 | Текст одного фрагмента | Без отдельного лимита; ограничен полным контекстом этапа |
-| Полный JSON-контекст этапа | 100000 символов по умолчанию |
-| HTTP-запрос | 512000 байт |
+| Полный ввод этапа | LLM_CONTEXT_WINDOW минус MAX_TOKENS и запас |
+| Источники с метаданными | Не более RAG_CONTEXT_TOKENS и свободного остатка окна |
+| HTTP-запрос | LLM_MAX_REQUEST_BYTES; сериализованный UTF-8 до отправки |
 | Ответ | 10000 символов |
 | Поиск | До двух вызовов |
 | Исправление | Одна попытка |
 
-Лимит контекста задаётся через max_context_chars: 1000–200000.
-При превышении возвращается verification=context_limit; контекст не обрезается.
+Символьный предел max_context_chars удалён. Полный фактический ввод каждого этапа
+учитывает системные инструкции, вопрос/историю, JSON, метаданные, assessment,
+candidate, цитаты и issues. Из окна резервируется MAX_TOKENS для ответа и запас
+max(1024, 10% оценки входа). Бюджет источников равен меньшему из RAG_CONTEXT_TOKENS
+и оставшегося окна. Оценщик в backend/agent/context.py использует примерно один
+токен на три UTF-8 байта сериализованного ввода; это заменяемая эвристика, а не
+точный токенизатор DeepSeek. Параметры требуют проверки на фактическом прокси.
+
+При переполнении агент запрашивает меньший итоговый top_k с теми же query, filters
+и deadline. Новая полная выдача заменяет прежнюю для этого запроса. Выдачи разных
+смысловых запросов сохраняются целиком, удаляются только точные повторы chunk_id.
+Исходные фрагменты не обрезаются. Переполнение verify/repair запускает новые assess
+и draft по заменённому комплекту; старый кандидат не считается проверенным.
+Два вызова Retriever на ответ — общий лимит для смыслового поиска, увеличения
+после RetrievalLimitError и уменьшения из-за контекста. Исправление допускается
+не более одного раза на весь ответ. Если лимит или время исчерпаны, дальнейших
+вызовов нет. Ввод, не помещающийся даже без источников, не вызывает повтор поиска.
+При превышении бюджета возвращается verification=context_limit.
 При исчерпании времени возвращается verification=time_limit.
 
 Deadline проверяется между этапами. HTTP-тайм-аут ограничивается оставшимся временем.
@@ -222,7 +243,7 @@ Deadline проверяется между этапами. HTTP-тайм-аут 
 инструментов выполнения команд и обращения по ссылкам из документов.
 Устойчивость к промпт-инъекциям оценивается отдельными прогонами.
 
-~~~powershell
+~~~bash
 PYTHONPATH=.:backend python3 -m unittest discover -s tests -v
 PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --prepare-only
 ~~~
@@ -248,9 +269,10 @@ PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --prepare-only
 - При числовом deadline агент использует search_with_deadline, если он предоставлен.
   Без внешнего deadline используется search с внутренним бюджетом реализации RAG.
   TimeoutError даёт verification=time_limit; технический сбой — technical_error.
-- Связанные основания не обрезаются для заполнения контекста. При превышении лимита
-  текущая реализация возвращает context_limit. Подсчёт токенов с резервом для инструкций
-  и ответа и отбор полных групп ещё не реализованы; символьный лимит их не заменяет.
+- Связанные основания не обрезаются для заполнения контекста. При переполнении агент
+  расходует свободный повтор на меньший top_k; полные группы выбирает RAG. Если после
+  повтора комплект всё ещё не помещается, возвращается context_limit; если RAG
+  отклоняет слишком маленький top_k — retrieval_limit.
 
 
 ## Серверная обвязка

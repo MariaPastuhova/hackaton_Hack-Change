@@ -1,11 +1,13 @@
 """Bounded legal assistant pipeline, shared by CSV and web adapters."""
-from dataclasses import asdict
-import json
+from dataclasses import asdict, replace
 import re
 import time
 from legal_types import (AgentResult, Citation, Fragment, LanguageModel, Message,
                          Retriever, SearchFilters, RetrievalLimitError)
-from .llm_client import ModelError, DeadlineExceeded
+from .llm_client import (ModelError, DeadlineExceeded, ModelConfig,
+                         request_messages, request_body)
+from .config import AgentConfig
+from .context import ContextLimitError, check_context
 from .policy import (grounded_analysis, user_evidence_texts, missing_codes,
                           missing_labels, clarification_text)
 from .dates import (validate_fragment, applicable, applicability,
@@ -13,10 +15,6 @@ from .dates import (validate_fragment, applicable, applicability,
 
 
 class PipelineError(ValueError):
-    pass
-
-
-class ContextLimitError(ValueError):
     pass
 
 
@@ -67,20 +65,28 @@ def validate_candidate(candidate: dict, fragments: list[Fragment]) -> list[str]:
 
 
 class LegalAgent:
-    def __init__(self, retriever: Retriever, model: LanguageModel, top_k: int = 8,
-                 max_context_chars: int = 100000):
-        if type(top_k) is not int or not 1 <= top_k <= 30:
-            raise ValueError('top_k must be between 1 and 30')
-        self.retriever, self.model, self.top_k = retriever, model, top_k
-        if not 1000 <= max_context_chars <= 200000:
-            raise ValueError('max_context_chars must be between 1000 and 200000')
-        self.max_context_chars = max_context_chars
+    def __init__(self, retriever: Retriever, model: LanguageModel, top_k: int | None = None,
+                 *, config: AgentConfig | None = None):
+        config = config or AgentConfig()
+        if top_k is not None:
+            config = replace(config, retrieval_top_k=top_k)
+        self.config = config
+        self.retriever, self.model, self.top_k = retriever, model, config.retrieval_top_k
 
     def _call(self, stage, payload, deadline=None):
         self._check_deadline(deadline)
-        # The limit covers the complete serialized stage input.
-        if len(json.dumps(payload, ensure_ascii=False)) > self.max_context_chars:
-            raise ContextLimitError('Context limit exceeded')
+        model_config = getattr(self.model, 'config', None)
+        if not isinstance(model_config, ModelConfig):
+            model_config = ModelConfig('', '', '')
+        base = dict(payload)
+        if 'documents' in base:
+            base['documents'] = []
+        if 'source_applicability' in base:
+            base['source_applicability'] = {}
+        check_context(self.config, model_config.max_tokens,
+            request_messages(stage, payload), request_messages(stage, base),
+            request_body(model_config, stage, payload), request_body(model_config, stage, base),
+            model_config.max_request_bytes)
         bounded = getattr(self.model, 'complete_with_deadline', None)
         result = bounded(stage, payload, deadline) if callable(bounded) else self.model.complete(stage, payload)
         self._check_deadline(deadline)
@@ -112,115 +118,63 @@ class LegalAgent:
                 raw, question, user_evidence_texts(question, history))
             search_filters = grounded_filters
             query = analysis['query']
-            fragments: dict[str, Fragment] = {}
-            assessment = None
             search_top_k = self.top_k
-            for attempt in range(2):
-                count += 1
+            # Keep each semantic query's complete set separately. A size retry
+            # replaces that set; stable IDs are checked even against replaced data.
+            sets = {}
+            seen: dict[str, Fragment] = {}
+            semantic_searches = 0
+            repair_budget = [1]
+            while True:
                 self._check_deadline(deadline)
-                bounded_search = getattr(self.retriever, 'search_with_deadline', None)
+                count += 1
                 try:
-                    found = (bounded_search(query, search_filters, search_top_k, deadline)
-                             if callable(bounded_search) and deadline is not None
-                             else self.retriever.search(query, search_filters, search_top_k))
+                    found = self._search(query, search_filters, search_top_k, deadline, seen)
                 except RetrievalLimitError as exc:
                     self._check_deadline(deadline)
-                    required = exc.required_top_k
-                    larger = required if required is not None else max(16, search_top_k * 2)
-                    if attempt == 0 and search_top_k < larger <= 30:
+                    larger = exc.required_top_k if exc.required_top_k is not None else max(16, search_top_k * 2)
+                    if count < 2 and search_top_k < larger <= 30:
                         search_top_k = larger
                         continue
                     return AgentResult('insufficient_evidence',
                         'Для проверки ответа нужна полная группа связанных источников, '
                         'которая не помещается в лимит поиска. Уточните вопрос.',
                         search_count=count, verification='retrieval_limit')
-                self._check_deadline(deadline)
-                if not isinstance(found, list) or len(found) > search_top_k:
-                    raise PipelineError('RAG violated result limit')
-                batch_ids = set()
-                for fragment in found:
-                    validate_fragment(fragment)
-                    if fragment.chunk_id in batch_ids:
-                        raise PipelineError('Duplicate source identifier in RAG result')
-                    batch_ids.add(fragment.chunk_id)
-                    if fragment.chunk_id in fragments and fragments[fragment.chunk_id] != fragment:
-                        raise PipelineError('Conflicting source identifiers')
-                    fragments[fragment.chunk_id] = fragment
-                # Empty or incompatible results trigger one unfiltered recovery search.
-                if attempt == 0 and not applicable(list(fragments.values()), grounded_filters):
+                key = (query, search_filters)
+                sets[key] = found
+                fragments = {f.chunk_id: f for group in sets.values() for f in group}
+                search_allowed = count < 2 and semantic_searches < 1
+                if search_allowed and not applicable(list(fragments.values()), grounded_filters):
                     query, search_filters = fallback_query, SearchFilters()
+                    search_top_k = self.top_k
+                    semantic_searches += 1
                     continue
-                assessment = self._call('assess', {**payload, 'analysis': analysis,
-                    'documents': [asdict(f) for f in fragments.values()],
-                    'source_applicability': {f.chunk_id: applicability(f, grounded_filters)
-                                             for f in fragments.values()},
-                    'search_allowed': attempt == 0}, deadline)
-                decision = assessment.get('decision')
-                if decision not in ('answer', 'partial', 'search', 'clarify', 'insufficient'):
-                    raise PipelineError('Invalid assessment')
-                if decision == 'search' and attempt == 0:
-                    query = assessment.get('query')
-                    if not isinstance(query, str) or not query.strip():
-                        raise PipelineError('Invalid follow-up query')
+                try:
+                    assessment = self._call('assess', {**payload, 'analysis': analysis,
+                        'documents': [asdict(f) for f in fragments.values()],
+                        'source_applicability': {f.chunk_id: applicability(f, grounded_filters)
+                                                 for f in fragments.values()},
+                        'search_allowed': search_allowed}, deadline)
+                    decision = assessment.get('decision')
+                    if decision not in ('answer', 'partial', 'search', 'clarify', 'insufficient'):
+                        raise PipelineError('Invalid assessment')
+                    if decision == 'search' and search_allowed:
+                        query = assessment.get('query')
+                        if not isinstance(query, str) or not query.strip():
+                            raise PipelineError('Invalid follow-up query')
+                        search_top_k = self.top_k
+                        semantic_searches += 1
+                        continue
+                    return self._finish_answer(payload, analysis, assessment, fragments,
+                                               grounded_filters, count, deadline, repair_budget)
+                except ContextLimitError as exc:
+                    self._check_deadline(deadline)
+                    if not exc.retryable or count >= 2 or search_top_k <= 1 or not found:
+                        raise
+                    # Ask RAG for a smaller complete set. Never truncate fragments
+                    # or reuse a candidate verified against a different source set.
+                    search_top_k = max(1, min(search_top_k // 2, len(found) // 2))
                     continue
-                break
-            missing = missing_codes(assessment.get('missing_information', []))
-            requested_clarification = decision == 'clarify'
-            if decision == 'clarify':
-                # Selected evidence can support a partial answer alongside clarification.
-                ids = assessment.get('selected_chunk_ids', [])
-                if not isinstance(ids, list) or not ids or any(not isinstance(i, str) or i not in fragments for i in ids):
-                    return self._clarify(count, missing)
-                decision = 'partial'
-            if decision not in ('answer', 'partial'):
-                return self._insufficient(count, missing)
-            selected_ids = strings(assessment.get('selected_chunk_ids', []))
-            if not selected_ids or any(i not in fragments for i in selected_ids):
-                raise PipelineError('Invalid selected sources')
-            # RAG returns complete evidence sets. Selection is a hint, never a filter.
-            selected = list(fragments.values())
-            eligible = applicable(selected, grounded_filters)
-            if not eligible:
-                return self._insufficient(count, ['relevant_clause'])
-            if conflicting_revisions(eligible):
-                return self._clarify(count, [grounded_filters.validity_event or 'legal_as_of'])
-            ineligible_ids = {f.chunk_id for f in selected} - {f.chunk_id for f in eligible}
-            drafting = {**payload, 'analysis': analysis, 'assessment': assessment,
-                        'documents': [asdict(f) for f in selected],
-                        'source_applicability': {f.chunk_id: applicability(f, grounded_filters) for f in selected}}
-            candidate = self._call('draft', drafting, deadline)
-            for attempt in range(2):
-                errors = validate_candidate(candidate, selected)
-                if not errors and any(c['chunk_id'] in ineligible_ids
-                        for claim in candidate['claims'] for c in claim['citations']):
-                    errors.append('Claim cites an inapplicable source')
-                if decision == 'partial' and candidate.get('status') == 'answered':
-                    candidate['status'] = 'partial'
-                if not errors:
-                    retained, required_dates = [], []
-                    for claim in candidate['claims']:
-                        required = temporal_missing({'claims': [claim]}, selected, grounded_filters)
-                        if required:
-                            required_dates.extend(required)
-                        else:
-                            retained.append(claim)
-                    if required_dates:
-                        missing = missing_codes(missing + required_dates)
-                        if not retained:
-                            return self._clarify(count, missing)
-                        candidate = {**candidate, 'claims': retained, 'status': 'partial',
-                            'missing_information': missing_codes(candidate.get('missing_information', []) + missing)}
-                    verification = self._call('verify', {**drafting, 'candidate': candidate}, deadline)
-                    issues = strings(verification.get('issues', []))
-                    if verification.get('supported') is not True or issues:
-                        errors = issues or ['Semantic verification failed']
-                if not errors:
-                    return self._render(candidate, selected, count, missing)
-                if attempt == 0:
-                    candidate = self._call('repair', {**drafting, 'candidate': candidate, 'issues': errors}, deadline)
-            if requested_clarification:
-                return self._clarify(count, missing)
-            return self._insufficient(count, ['verification_failed'])
         except (DeadlineExceeded, TimeoutError):
             return AgentResult('insufficient_evidence',
                 'Не удалось завершить проверку ответа в отведённое время.',
@@ -234,6 +188,89 @@ class LegalAgent:
             return AgentResult('insufficient_evidence',
                 'Не удалось завершить проверку ответа из-за технической ошибки. Повторите запрос позже.',
                 search_count=count, verification='technical_error')
+
+    def _search(self, query, filters, top_k, deadline, seen):
+        bounded = getattr(self.retriever, 'search_with_deadline', None)
+        found = (bounded(query, filters, top_k, deadline)
+                 if callable(bounded) and deadline is not None
+                 else self.retriever.search(query, filters, top_k))
+        self._check_deadline(deadline)
+        if not isinstance(found, list) or len(found) > top_k:
+            raise PipelineError('RAG violated result limit')
+        batch_ids = set()
+        for fragment in found:
+            validate_fragment(fragment)
+            if fragment.chunk_id in batch_ids:
+                raise PipelineError('Duplicate source identifier in RAG result')
+            batch_ids.add(fragment.chunk_id)
+            if fragment.chunk_id in seen and seen[fragment.chunk_id] != fragment:
+                raise PipelineError('Conflicting source identifiers')
+            seen[fragment.chunk_id] = fragment
+        return found
+
+    def _finish_answer(self, payload, analysis, assessment, fragments,
+                       grounded_filters, count, deadline, repair_budget):
+        decision = assessment['decision']
+        missing = missing_codes(assessment.get('missing_information', []))
+        requested_clarification = decision == 'clarify'
+        if decision == 'clarify':
+            # Selected evidence can support a partial answer alongside clarification.
+            ids = assessment.get('selected_chunk_ids', [])
+            if not isinstance(ids, list) or not ids or any(not isinstance(i, str) or i not in fragments for i in ids):
+                return self._clarify(count, missing)
+            decision = 'partial'
+        if decision not in ('answer', 'partial'):
+            return self._insufficient(count, missing)
+        selected_ids = strings(assessment.get('selected_chunk_ids', []))
+        if not selected_ids or any(i not in fragments for i in selected_ids):
+            raise PipelineError('Invalid selected sources')
+        # RAG returns complete evidence sets. Selection is a hint, never a filter.
+        selected = list(fragments.values())
+        eligible = applicable(selected, grounded_filters)
+        if not eligible:
+            return self._insufficient(count, ['relevant_clause'])
+        if conflicting_revisions(eligible):
+            return self._clarify(count, [grounded_filters.validity_event or 'legal_as_of'])
+        ineligible_ids = {f.chunk_id for f in selected} - {f.chunk_id for f in eligible}
+        drafting = {**payload, 'analysis': analysis, 'assessment': assessment,
+                    'documents': [asdict(f) for f in selected],
+                    'source_applicability': {f.chunk_id: applicability(f, grounded_filters) for f in selected}}
+        candidate = self._call('draft', drafting, deadline)
+        for attempt in range(2):
+            errors = validate_candidate(candidate, selected)
+            if not errors and any(c['chunk_id'] in ineligible_ids
+                    for claim in candidate['claims'] for c in claim['citations']):
+                errors.append('Claim cites an inapplicable source')
+            if decision == 'partial' and candidate.get('status') == 'answered':
+                candidate['status'] = 'partial'
+            if not errors:
+                retained, required_dates = [], []
+                for claim in candidate['claims']:
+                    required = temporal_missing({'claims': [claim]}, eligible, grounded_filters)
+                    if required:
+                        required_dates.extend(required)
+                    else:
+                        retained.append(claim)
+                if required_dates:
+                    missing = missing_codes(missing + required_dates)
+                    if not retained:
+                        return self._clarify(count, missing)
+                    candidate = {**candidate, 'claims': retained, 'status': 'partial',
+                        'missing_information': missing_codes(candidate.get('missing_information', []) + missing)}
+                verification = self._call('verify', {**drafting, 'candidate': candidate}, deadline)
+                issues = strings(verification.get('issues', []))
+                if verification.get('supported') is not True or issues:
+                    errors = issues or ['Semantic verification failed']
+            if not errors:
+                return self._render(candidate, selected, count, missing)
+            if attempt == 0 and repair_budget[0] > 0:
+                repair_budget[0] -= 1
+                candidate = self._call('repair', {**drafting, 'candidate': candidate, 'issues': errors}, deadline)
+            else:
+                break
+        if requested_clarification:
+            return self._clarify(count, missing)
+        return self._insufficient(count, ['verification_failed'])
 
     @staticmethod
     def _clarify(count, codes):

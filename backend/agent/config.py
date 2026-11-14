@@ -6,15 +6,26 @@ import os
 @dataclass(frozen=True)
 class AgentConfig:
     retrieval_top_k: int = 8
+    llm_context_window: int = 1_000_000
+    rag_context_tokens: int = 64_000
 
     def __post_init__(self):
         if type(self.retrieval_top_k) is not int or not 1 <= self.retrieval_top_k <= 30:
             raise ValueError('AGENT_RETRIEVAL_TOP_K must be between 1 and 30')
+        for name in ('llm_context_window', 'rag_context_tokens'):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 1:
+                raise ValueError(name.upper() + ' must be a positive integer')
 
     @classmethod
     def from_env(cls):
-        value = os.getenv('AGENT_RETRIEVAL_TOP_K', '').strip()
-        try:
-            return cls(retrieval_top_k=int(value) if value else 8)
-        except ValueError:
-            raise ValueError('AGENT_RETRIEVAL_TOP_K must be an integer between 1 and 30') from None
+        values = {}
+        for field, variable, default in (
+                ('retrieval_top_k', 'AGENT_RETRIEVAL_TOP_K', 8),
+                ('llm_context_window', 'LLM_CONTEXT_WINDOW', 1_000_000),
+                ('rag_context_tokens', 'RAG_CONTEXT_TOKENS', 64_000)):
+            value = os.getenv(variable, '').strip()
+            try:
+                values[field] = int(value) if value else default
+            except ValueError:
+                raise ValueError(variable + ' must be an integer') from None
+        return cls(**values)
