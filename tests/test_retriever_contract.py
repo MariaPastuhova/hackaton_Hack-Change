@@ -3,10 +3,10 @@ from dataclasses import replace
 import time
 import unittest
 
-from agent_dates import validate_fragment
-from legal_agent import LegalAgent
+from agent.dates import validate_fragment
+from agent.service import LegalAgent
 from legal_types import Fragment, RetrievalLimitError, SearchFilters
-from rag_mock import MockRAG
+from agent.mock import MockRAG
 from test_agent import ScriptedModel
 
 

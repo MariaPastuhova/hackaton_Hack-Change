@@ -2,7 +2,7 @@
 from datetime import date
 import re
 from legal_types import DateCondition
-from agent_policy import KINDS, canonical_id, date_in_text, normalized, same_company
+from .policy import KINDS, canonical_id, date_in_text, normalized, same_company
 
 
 def validate_fragment(f):
@@ -81,15 +81,33 @@ def validity_interval(filters):
 
 
 def applicable(fragments, filters):
+    """Evidence eligible for claims; never use this subset to pack model context."""
+    return [f for f in fragments if applicability(f, filters)['status'] != 'not_applicable']
+
+
+def applicability(fragment, filters):
+    """Technical assessment alongside the unchanged source, with unknown boundaries."""
+    f = fragment
     interval = validity_interval(filters)
-    return [f for f in fragments
-            if not (filters.contract_id and f.contract_id
-                    and canonical_id(filters.contract_id) != canonical_id(f.contract_id))
-            and not (filters.counterparty and f.counterparty
-                     and not same_company(filters.counterparty, f.counterparty))
-            and not (interval and f.valid_from and interval[1] < f.valid_from)
-            and not (interval and f.valid_to and interval[0] > f.valid_to)
-            and condition_state(f, filters)[0] != 'not_applicable']
+    reasons, unknown = [], []
+    if filters.contract_id and f.contract_id and canonical_id(filters.contract_id) != canonical_id(f.contract_id):
+        reasons.append('contract_mismatch')
+    if filters.counterparty and f.counterparty and not same_company(filters.counterparty, f.counterparty):
+        reasons.append('counterparty_mismatch')
+    if interval and ((f.valid_from and interval[1] < f.valid_from)
+                     or (f.valid_to and interval[0] > f.valid_to)):
+        reasons.append('outside_validity')
+    state, required = condition_state(f, filters)
+    if state == 'not_applicable':
+        reasons.append('condition_not_met')
+    unknown.extend(required)
+    for name in ('valid_from', 'valid_to'):
+        if getattr(f, name) is None:
+            unknown.append(name)
+    if interval is None:
+        unknown.append(filters.validity_event or 'legal_as_of')
+    return {'status': 'not_applicable' if reasons else 'unknown' if unknown else 'applicable',
+            'reasons': reasons, 'unknown': list(dict.fromkeys(unknown))}
 
 
 def related_fragments(selected, all_fragments):

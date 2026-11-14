@@ -9,12 +9,12 @@ import unittest
 from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from legal_agent import LegalAgent, validate_candidate
+from agent.service import LegalAgent, validate_candidate
 from legal_types import Fragment, Message, SearchFilters, AgentResult
-from rag_mock import MockRAG
-from llm_client import ModelConfig, ModelError, ProxyLLM
-from solution import run_csv
-from agent_factory import create_agent
+from agent.mock import MockRAG
+from agent.llm_client import ModelConfig, ModelError, ProxyLLM
+from submission.solution import run_csv
+from agent.factory import create_agent
 
 
 def candidate(text='Уведомление направляется за 30 календарных дней.', quote=None, source='mock-1'):
@@ -115,7 +115,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(result.verification, 'technical_error')
         self.assertNotIn('private infrastructure detail', result.answer)
 
-    def test_expired_revision_removed(self):
+    def test_expired_revision_retained_as_inapplicable(self):
         model = ScriptedModel(
             analyze={'query': 'срок', 'filters': {'event_date': '2026-05-01'},
                      'filter_evidence': {'event_date': 'Срок на 2026-05-01?'}},
@@ -125,7 +125,9 @@ class AgentTests(unittest.TestCase):
         result = LegalAgent(MockRAG('revisions'), model).answer('Срок на 2026-05-01?')
         self.assertEqual(result.status, 'answered')
         docs = next(p['documents'] for s, p in model.calls if s == 'draft')
-        self.assertEqual([d['chunk_id'] for d in docs], ['mock-2'])
+        self.assertEqual([d['chunk_id'] for d in docs], ['mock-1', 'mock-2'])
+        drafting = next(p for s, p in model.calls if s == 'draft')
+        self.assertEqual(drafting['source_applicability']['mock-1']['status'], 'not_applicable')
 
     def test_amendment_preserved(self):
         model = ScriptedModel(

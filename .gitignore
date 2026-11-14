@@ -47,3 +47,10 @@ AGENTS.md
 /evaluation_runs/
 /submission.csv
 /mock_output.csv
+
+
+/materials/
+
+/local/
+
+/backend/legal_types.py

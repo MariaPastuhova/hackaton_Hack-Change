@@ -1,10 +1,11 @@
-from __future__ import annotations
+"""Ready application dependencies; resource construction belongs to lifespan."""
+from fastapi import HTTPException, Request
 
-from typing import Annotated
+from agent import LegalAgent
 
-from fastapi import Depends
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from infrastructure.postgres.connection import get_db
-
-SessionDep = Annotated[AsyncSession, Depends(get_db)]
+def get_agent(request: Request) -> LegalAgent:
+    agent = getattr(request.app.state, 'agent', None)
+    if agent is None:
+        raise HTTPException(status_code=503, detail='Legal agent is not configured')
+    return agent

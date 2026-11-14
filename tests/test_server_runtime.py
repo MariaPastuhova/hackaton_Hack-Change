@@ -11,40 +11,74 @@ import tempfile
 import threading
 import time
 import unittest
+import types
 from contextlib import redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-from agent_factory import create_server_agent, retriever_factory
+from agent.factory import create_server_agent, retriever_factory
 from legal_types import AgentResult
-from llm_client import ModelConfig, ProxyLLM, TASKS
-from solution import run_csv
+from agent.llm_client import ModelConfig, ProxyLLM, TASKS
+from submission.solution import run_csv, preflight
 from test_agent import ScriptedModel
 
 
 class ServerRuntimeTests(unittest.TestCase):
     def test_invalid_url_and_embedded_credentials_rejected(self):
         for url in ('file:///tmp/model', 'https://user:secret@host/v1',
-                    'https://host/v1?key=secret', 'https://host/v1#secret', 'host/v1'):
+                    'https://host/v1?key=secret', 'https://host/v1#secret', 'host/v1',
+                    'http://localhost:not-a-port/v1', 'http://localhost:99999/v1',
+                    'http://localhost:0/v1'):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 ProxyLLM(ModelConfig(url, 'key', 'model'))
+
+    def test_check_rejects_invalid_proxy_ports_before_network_or_index(self):
+        for port in ('not-a-port', '99999'):
+            with self.subTest(port=port), patch.dict(os.environ, {
+                    'LLM_BASE_URL': 'http://localhost:' + port + '/v1',
+                    'LLM_API_KEY': 'key', 'LLM_MODEL': 'model'}, clear=True), \
+                    patch('agent.llm_client.urlopen') as request, \
+                    patch('submission.solution.retriever_factory') as load:
+                with self.assertRaisesRegex(ValueError, 'port'):
+                    preflight('missing', 'missing.csv')
+                request.assert_not_called()
+                load.assert_not_called()
 
     def test_numeric_environment_placeholders_use_defaults(self):
         with patch.dict(os.environ, {'LLM_BASE_URL': 'http://localhost/v1',
                 'LLM_API_KEY': 'key', 'LLM_MODEL': 'model', 'MAX_TOKENS': 'MAX_TOKENS',
                 'TEMPERATURE': 'TEMPERATURE'}, clear=True):
             config = ModelConfig.from_env()
-        self.assertEqual(config.max_tokens, 3000)
+        self.assertEqual(config.max_tokens, 2048)
         self.assertEqual(config.temperature, 0)
 
     def test_invalid_factory_specification_rejected(self):
-        for value in ('other.module:build', 'factory', 'factory:', 'factory:1'):
+        for value in ('other..module:build', '1module:build', 'factory', 'factory:', 'factory:1'):
             with patch.dict(os.environ, {'RETRIEVER_FACTORY': value}), self.assertRaises(ValueError):
                 retriever_factory()
 
+    def test_package_factory_loads_and_is_called_exactly_once(self):
+        module = types.ModuleType('fixture.factory')
+        from unittest.mock import Mock
+        rag = Mock(spec=['search', 'close'])
+        module.create_retriever = Mock(return_value=rag)
+        with patch.dict(sys.modules, {'fixture.factory': module}), patch.dict(os.environ, {
+                'RETRIEVER_FACTORY': 'fixture.factory:create_retriever',
+                'LLM_BASE_URL': 'http://unused.invalid', 'LLM_API_KEY': 'key', 'LLM_MODEL': 'model'}, clear=True):
+            deadline = time.monotonic() + 10
+            agent = create_server_agent('explicit-data', deadline)
+            self.assertIs(agent.retriever, rag)
+            module.create_retriever.assert_called_once_with(data_dir=Path('explicit-data'), deadline=deadline)
+            rag.close.assert_not_called()
+
+    def test_missing_package_factory_is_an_import_error(self):
+        with patch.dict(os.environ, {'RETRIEVER_FACTORY': 'missing_package.factory:build'}):
+            with self.assertRaises(ModuleNotFoundError):
+                retriever_factory()
+
     def test_expired_startup_budget_does_not_initialize_index(self):
-        with patch('agent_factory.ProxyLLM'), patch('agent_factory.ModelConfig'), \
-                patch('agent_factory.retriever_factory') as loader:
+        with patch('agent.factory.ProxyLLM'), patch('agent.factory.ModelConfig'), \
+                patch('agent.factory.retriever_factory') as loader:
             with self.assertRaises(TimeoutError):
                 create_server_agent('data', time.monotonic() - 1)
         loader.return_value.assert_not_called()
@@ -90,15 +124,27 @@ class ServerRuntimeTests(unittest.TestCase):
             with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
                 root = Path(directory)
                 source = Path(__file__).resolve().parents[1]
-                for name in ('solution', 'agent_factory', 'agent_io', 'legal_agent',
-                             'legal_types', 'agent_policy', 'agent_dates', 'llm_client', 'rag_mock'):
-                    shutil.copy2(source / (name + '.py'), root)
-                (root / 'fixture_retriever.py').write_text(
-                    'from rag_mock import MockRAG\n'
+                shutil.copy2(source / 'legal_types.py', root)
+                shutil.copytree(source / 'backend' / 'agent', root / 'agent')
+                shutil.copytree(source / 'submission', root / 'submission')
+                (root / 'rag').mkdir()
+                (root / 'rag' / '__init__.py').touch()
+                (root / 'rag' / 'config.py').write_text(
+                    'def resolve_kb_path(data_dir, explicit_path=None):\n'
+                    '    assert (data_dir / "knowledge-base").is_dir()\n'
+                    '    return data_dir / "knowledge-base"\n', encoding='utf-8')
+                (root / 'fixture').mkdir()
+                (root / 'fixture' / '__init__.py').touch()
+                (root / 'fixture' / 'factory.py').write_text(
+                    'from pathlib import Path\n'
+                    'from agent.mock import MockRAG\n'
                     'class FixtureRetriever:\n'
                     '    def search(self, query, filters, top_k=8):\n'
                     '        return MockRAG().search(query, filters, top_k)\n'
+                    '    def close(self):\n'
+                    '        with Path("close_calls").open("a") as f: f.write("1")\n'
                     'def create_retriever(*, data_dir, deadline):\n'
+                    '    with Path("factory_calls").open("a") as f: f.write("1")\n'
                     '    return FixtureRetriever()\n', encoding='utf-8')
                 (root / 'data' / 'knowledge-base').mkdir(parents=True)
                 with (root / 'data' / 'questions.csv').open('w', encoding='utf-8-sig', newline='') as f:
@@ -109,10 +155,13 @@ class ServerRuntimeTests(unittest.TestCase):
                 env = {k: v for k, v in os.environ.items() if not k.startswith(('LLM_', 'OPENAI_'))}
                 env.update(LLM_BASE_URL=f'http://127.0.0.1:{server.server_port}/v1',
                            LLM_API_KEY='test-secret-not-for-logs', LLM_MODEL='fixture-model',
-                           RETRIEVER_FACTORY='fixture_retriever:create_retriever',
-                           TOP_K='8', DATA_DIR='data', MAX_TOKENS='1000', TEMPERATURE='0')
+                           RETRIEVER_FACTORY='fixture.factory:create_retriever',
+                           TOP_K='40', AGENT_RETRIEVAL_TOP_K='8', RAG_KB_PATH='',
+                           RAG_CONTEXT_TOKENS='64000', LLM_CONTEXT_WINDOW='1000000',
+                           DATA_DIR='data', MAX_TOKENS='1000', TEMPERATURE='0')
+                env.pop('PYTHONPATH', None)
                 def run(*args):
-                    return subprocess.run([sys.executable, '-X', 'utf8', 'solution.py', *args],
+                    return subprocess.run([sys.executable, '-X', 'utf8', '-m', 'submission.solution', *args],
                                           cwd=root, env=env, capture_output=True, text=True,
                                           encoding='utf-8', timeout=20)
                 check = run('--check')
@@ -120,11 +169,14 @@ class ServerRuntimeTests(unittest.TestCase):
                 self.assertFalse(json.loads(check.stdout)['model_called'])
                 self.assertEqual(requests, [])
                 self.assertFalse((root / 'submission.csv').exists())
+                self.assertFalse((root / 'factory_calls').exists())
                 completed = run('--time-budget', '15')
                 self.assertEqual(completed.returncode, 0, completed.stderr)
                 stats = json.loads(completed.stdout)
                 self.assertEqual(stats['technical_errors'], 0)
                 self.assertEqual(stats['attempted'], 2)
+                self.assertEqual((root / 'factory_calls').read_text(), '1')
+                self.assertEqual((root / 'close_calls').read_text(), '1')
                 with (root / 'submission.csv').open(encoding='utf-8', newline='') as f:
                     reader = csv.DictReader(f)
                     self.assertEqual(reader.fieldnames, ['id', 'answer'])

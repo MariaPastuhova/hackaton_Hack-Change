@@ -8,19 +8,21 @@
 | Файл | Назначение |
 |---|---|
 | legal_types.py | Форматы сообщений, источников, дат, фильтров и результата |
-| legal_agent.py | Последовательность поиска, формирования и проверки ответа |
-| agent_policy.py | Проверка текстовых оснований фильтров, нормализация контрагентов, шаблоны уточнений |
-| agent_dates.py | Применимость редакций и изменений к датам и периодам |
-| llm_client.py | Клиент OpenAI-совместимого API и инструкции этапов |
-| agent_factory.py | Сборка агента с переданной реализацией поиска |
-| agent_io.py | Атомарная запись результатов с ограниченными повторами |
-| rag_mock.py | Синтетические поисковые результаты для тестирования |
-| solution.py | Чтение questions.csv и запись submission.csv |
-| agent_api.py | HTTP-адаптер POST /chat |
-| agent_demo.py | Консольный диалог с историей и тестовыми источниками |
-| evaluate_agent.py | Оценка модели на вручную выбранном контексте |
+| backend/agent/service.py | Последовательность поиска, формирования и проверки ответа |
+| backend/agent/policy.py | Проверка текстовых оснований фильтров, нормализация контрагентов, шаблоны уточнений |
+| backend/agent/dates.py | Применимость редакций и изменений к датам и периодам |
+| backend/agent/llm_client.py | Клиент OpenAI-совместимого API и инструкции этапов |
+| backend/agent/factory.py | Сборка агента с переданной реализацией поиска |
+| backend/agent/config.py | Явные настройки агента и общий разбор окружения |
+| backend/agent/context.py | Оценка токенов и бюджета полного ввода этапа |
+| backend/agent/checkpoints.py | Атомарная запись результатов с ограниченными повторами |
+| backend/agent/mock.py | Синтетические поисковые результаты для тестирования |
+| submission/solution.py | Чтение questions.csv и запись submission.csv |
+| backend/presentations/routers/chat.py | HTTP-адаптер POST /chat |
+| scripts/agent_demo.py | Консольный диалог с историей и тестовыми источниками |
+| scripts/evaluate_agent.py | Оценка модели на вручную выбранном контексте |
 | tests/ | Автоматические проверки логики и адаптеров |
-| evaluation/ | Проверочные сценарии и порядок оценки |
+| tests/fixtures/evaluation/ | Проверочные сценарии и порядок оценки |
 
 ## Обработка запроса
 
@@ -31,6 +33,13 @@
 5. Код проверяет существование источников, совпадение цитат и известные условия применимости.
 6. verify проверяет смысловую поддержку выводов. При ошибке допускается один repair с повторной проверкой.
 7. Результат возвращается как AgentResult. Сессии внутри агента не хранятся.
+
+Все принятые Fragment с полным исходным текстом и всеми полями передаются в assess,
+draft, verify и repair. selected_chunk_ids — подсказка об основных основаниях;
+она не удаляет остальные источники, включая письма и исключения без явных связей.
+Оценка source_applicability передаётся отдельно от Fragment.text. Источники другого
+договора или неприменимой редакции остаются в контексте, но не допускаются как
+основания утверждений. В AgentResult.sources возвращаются только процитированные.
 
 Утверждения, зависящие от неизвестной даты, исключаются из ответа. Остальные проходят
 проверку и возвращаются со статусом partial и указанием недостающих данных.
@@ -48,7 +57,7 @@ class ProductionRetriever:
     def search(self, query: str, filters: SearchFilters, top_k: int = 8) -> list[Fragment]:
         ...
 
-from agent_factory import create_agent
+from agent.factory import create_agent
 
 agent = create_agent(retriever=ProductionRetriever())
 result = agent.answer("Вопрос", history=[])
@@ -111,9 +120,17 @@ specification_signed / gt / 2024-10-01 с выдержкой из докумен
 | Адрес API | LLM_BASE_URL, BASE_URL, OPENAI_BASE_URL |
 | Ключ | LLM_API_KEY, OPENAI_API_KEY |
 | Модель | LLM_MODEL, OPENAI_MODEL, GEN_MODEL |
-| Генерация | TEMPERATURE: 0; MAX_TOKENS: 3000 |
+| Генерация | TEMPERATURE: 0; MAX_TOKENS: 2048 |
 | HTTP | LLM_TIMEOUT: 45 секунд; LLM_RETRIES: 2, максимум 3 |
-| Поиск | TOP_K: 8, допустимо 1–30 |
+| Размер HTTP-тела | LLM_MAX_REQUEST_BYTES: 512000, диапазон 1024–2000000 |
+| Итоговая выдача агенту | AGENT_RETRIEVAL_TOP_K: 8, допустимо 1–30 |
+| Окно генератора | LLM_CONTEXT_WINDOW: 1000000 токенов |
+| Бюджет источников | RAG_CONTEXT_TOKENS: 64000 токенов |
+
+TOP_K принадлежит RagConfig и задаёт кандидатов каждой первичной ветки поиска
+(принято 40). Агент его не читает. AGENT_RETRIEVAL_TOP_K ограничивает весь конечный
+список Fragment, включая условия и изменения. Общий AgentConfig используется
+обеими фабриками и --check. Непустые неверные значения отклоняются при создании.
 
 К адресу API добавляется /chat/completions. Префикс /v1 указывается в адресе при необходимости.
 Секреты не сохраняются в исходниках и журналах.
@@ -122,9 +139,9 @@ specification_signed / gt / 2024-10-01 с выдержкой из докумен
 
 Консольный запуск с синтетическими источниками:
 
-~~~powershell
-$env:MOCK_RAG_SCENARIO = 'found'
-python agent_demo.py
+~~~bash
+export MOCK_RAG_SCENARIO=found
+PYTHONPATH=.:backend python3 -m scripts.agent_demo
 ~~~
 
 Сценарии поиска: found, empty, revisions, amendment, injection.
@@ -132,8 +149,8 @@ python agent_demo.py
 
 ## CSV
 
-~~~powershell
-python solution.py
+~~~bash
+PYTHONPATH=.:backend python3 -m submission.solution
 ~~~
 
 Вход: DATA_DIR/questions.csv; DATA_DIR по умолчанию равен data.
@@ -150,22 +167,22 @@ python solution.py
 
 Локальный запуск с синтетическим поиском:
 
-~~~powershell
-python solution.py --mock --input path\questions.csv --output mock_output.csv
+~~~bash
+PYTHONPATH=.:backend python3 -m submission.solution --mock --input path/questions.csv --output mock_output.csv
 ~~~
 
-Для платформы реализация поиска подключается в solution.build_agent().
-Необходимые Python-модули и requirements.txt размещаются в корне ZIP.
+Для платформы реализация поиска подключается в submission.solution.build_agent().
+Необходимые Python-модули и submission/requirements.txt размещаются в корне ZIP.
 Подготовка индекса должна учитывать предоставленный архив базы знаний.
 Без подключённого Retriever сборка завершается ошибкой конфигурации.
 
 ## HTTP
 
 ~~~python
-from agent_api import create_api
-from agent_factory import create_agent
+from presentations.app import create_app
+from agent.factory import create_agent
 
-app = create_api(create_agent(retriever=production_retriever))
+app = create_app(agent=create_agent(retriever=production_retriever))
 ~~~
 
 POST /chat:
@@ -177,7 +194,10 @@ POST /chat:
 Ответ содержит status, answer, sources, citations, missing_information, search_count и verification.
 Статусы: answered, partial, needs_clarification, insufficient_evidence.
 История передаётся явно. Синхронный вызов выполняется в threadpool.
-Импорт корневых модулей должен быть доступен из окружения backend.
+Маршрут включён в существующее приложение presentations.app; dependency получает
+готовый агент из app.state.agent. До подключения агента маршрут возвращает 503.
+При интеграции создавать индекс, клиентов и агент один раз в lifespan, там же
+закрывать принадлежащие приложению ресурсы. Локальный PYTHONPATH — .:backend.
 
 ## Ограничения и проверки
 
@@ -185,14 +205,31 @@ POST /chat:
 |---|---|
 | Вопрос и история | 60000 символов |
 | Текст одного фрагмента | Без отдельного лимита; ограничен полным контекстом этапа |
-| Полный JSON-контекст этапа | 100000 символов по умолчанию |
-| HTTP-запрос | 512000 байт |
+| Полный ввод этапа | LLM_CONTEXT_WINDOW минус MAX_TOKENS и запас |
+| Источники с метаданными | Не более RAG_CONTEXT_TOKENS и свободного остатка окна |
+| HTTP-запрос | LLM_MAX_REQUEST_BYTES; сериализованный UTF-8 до отправки |
 | Ответ | 10000 символов |
 | Поиск | До двух вызовов |
 | Исправление | Одна попытка |
 
-Лимит контекста задаётся через max_context_chars: 1000–200000.
-При превышении возвращается verification=context_limit; контекст не обрезается.
+Символьный предел max_context_chars удалён. Полный фактический ввод каждого этапа
+учитывает системные инструкции, вопрос/историю, JSON, метаданные, assessment,
+candidate, цитаты и issues. Из окна резервируется MAX_TOKENS для ответа и запас
+max(1024, 10% оценки входа). Бюджет источников равен меньшему из RAG_CONTEXT_TOKENS
+и оставшегося окна. Оценщик в backend/agent/context.py использует примерно один
+токен на три UTF-8 байта сериализованного ввода; это заменяемая эвристика, а не
+точный токенизатор DeepSeek. Параметры требуют проверки на фактическом прокси.
+
+При переполнении агент запрашивает меньший итоговый top_k с теми же query, filters
+и deadline. Новая полная выдача заменяет прежнюю для этого запроса. Выдачи разных
+смысловых запросов сохраняются целиком, удаляются только точные повторы chunk_id.
+Исходные фрагменты не обрезаются. Переполнение verify/repair запускает новые assess
+и draft по заменённому комплекту; старый кандидат не считается проверенным.
+Два вызова Retriever на ответ — общий лимит для смыслового поиска, увеличения
+после RetrievalLimitError и уменьшения из-за контекста. Исправление допускается
+не более одного раза на весь ответ. Если лимит или время исчерпаны, дальнейших
+вызовов нет. Ввод, не помещающийся даже без источников, не вызывает повтор поиска.
+При превышении бюджета возвращается verification=context_limit.
 При исчерпании времени возвращается verification=time_limit.
 
 Deadline проверяется между этапами. HTTP-тайм-аут ограничивается оставшимся временем.
@@ -206,14 +243,14 @@ Deadline проверяется между этапами. HTTP-тайм-аут 
 инструментов выполнения команд и обращения по ссылкам из документов.
 Устойчивость к промпт-инъекциям оценивается отдельными прогонами.
 
-~~~powershell
-python -X utf8 -m unittest discover -s tests -v
-python -X utf8 evaluate_agent.py --prepare-only
+~~~bash
+PYTHONPATH=.:backend python3 -m unittest discover -s tests -v
+PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --prepare-only
 ~~~
 
 Автоматические тесты используют заранее заданные ответы модели.
 Они проверяют логику программы, но не юридическую точность настоящей модели.
-Порядок живой оценки описан в evaluation/README.md; интеграционные задачи — в TEAM_HANDOFF.md.
+Порядок живой оценки описан в tests/fixtures/evaluation/README.md; интеграционные задачи — в TEAM_HANDOFF.md.
 
 
 ## Совместимость с Retriever v1
@@ -232,9 +269,10 @@ python -X utf8 evaluate_agent.py --prepare-only
 - При числовом deadline агент использует search_with_deadline, если он предоставлен.
   Без внешнего deadline используется search с внутренним бюджетом реализации RAG.
   TimeoutError даёт verification=time_limit; технический сбой — technical_error.
-- Связанные основания не обрезаются для заполнения контекста. При превышении лимита
-  текущая реализация возвращает context_limit. Подсчёт токенов с резервом для инструкций
-  и ответа и отбор полных групп ещё не реализованы; символьный лимит их не заменяет.
+- Связанные основания не обрезаются для заполнения контекста. При переполнении агент
+  расходует свободный повтор на меньший top_k; полные группы выбирает RAG. Если после
+  повтора комплект всё ещё не помещается, возвращается context_limit; если RAG
+  отклоняет слишком маленький top_k — retrieval_limit.
 
 
 ## Серверная обвязка
@@ -242,5 +280,5 @@ python -X utf8 evaluate_agent.py --prepare-only
 Порядок запуска и состав ZIP описаны в SERVER_RUN.md. Подключение поиска выполняется
 через RETRIEVER_FACTORY (по умолчанию rag_retriever:create_retriever).
 Фабрика принимает data_dir и deadline, создаёт индекс один раз и возвращает
-Retriever с согласованным интерфейсом. python solution.py --check проверяет
+Retriever с согласованным интерфейсом. PYTHONPATH=.:backend python3 -m submission.solution --check проверяет
 конфигурацию без индексации и вызовов модели. Прокси доступен только на платформе.

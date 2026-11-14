@@ -1,17 +1,18 @@
 from __future__ import annotations
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from settings.settings import settings
-from infrastructure.postgres.connection import init_db, dispose_db
 from presentations.routers.system import router as system_router
+from presentations.routers.chat import router as chat_router
 
 
-def create_app() -> FastAPI:
+def create_app(*, agent=None, lifespan=None) -> FastAPI:
     app = FastAPI(
-        root_path="/api"
+        root_path="/api", lifespan=lifespan,
     )
+    if agent is not None:
+        app.state.agent = agent
 
     app.add_middleware(
         CORSMiddleware,
@@ -22,13 +23,6 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(system_router)
-
-    @app.on_event("startup")
-    async def _startup():
-        await init_db()
-
-    @app.on_event("shutdown")
-    async def _shutdown():
-        await dispose_db()
+    app.include_router(chat_router)
 
     return app

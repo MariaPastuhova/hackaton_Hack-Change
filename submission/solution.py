@@ -1,4 +1,4 @@
-"""CSV adapter. Root-level modules are compatible with the submission layout.
+"""CSV adapter; platform layout requires a separate export build.
 
 Production retrieval is loaded once through RETRIEVER_FACTORY before processing.
 """
@@ -10,29 +10,28 @@ import json
 import sys
 import time
 from pathlib import Path
-from agent_factory import create_agent, create_server_agent, retriever_factory
-from llm_client import ModelConfig, ProxyLLM
-from agent_io import atomic_replace
+from agent.factory import create_agent, create_server_agent, retriever_factory, close_retriever
+from agent.llm_client import ModelConfig, ProxyLLM
+from agent.checkpoints import atomic_replace
+from agent.config import AgentConfig
 
 
 def build_agent(allow_mock=False, *, data_dir=None, deadline=None):
     if allow_mock:
         return create_agent(allow_mock=True)
-    return create_server_agent(data_dir or os.getenv('DATA_DIR', 'data'), deadline)
+    return create_server_agent(data_dir if data_dir is not None else os.getenv('DATA_DIR', 'data'), deadline)
 
 
 def preflight(data_dir, input_path):
     """Validate wiring without constructing an index or sending model requests."""
+    AgentConfig.from_env()
     ProxyLLM(ModelConfig.from_env())
-    top_k = int(os.getenv('TOP_K', '8'))
-    if not 1 <= top_k <= 30:
-        raise ValueError('TOP_K must be between 1 and 30')
     if not Path(input_path).is_file():
         raise FileNotFoundError('Question file missing')
-    root = Path(data_dir)
-    if not any((root / name).is_file() for name in
-               ('knowledge-base.zip', 'kb.zip', 'knowledge_base.zip')) and not (root / 'knowledge-base').is_dir():
-        raise FileNotFoundError('Knowledge base missing')
+    # RAG owns path resolution; this lightweight dependency is loaded only by --check.
+    from rag.config import resolve_kb_path
+    root = Path(data_dir if data_dir is not None else os.getenv('DATA_DIR', 'data'))
+    resolve_kb_path(root, explicit_path=os.getenv('RAG_KB_PATH', '').strip() or None)
     retriever_factory()
     return {'configuration': 'ok', 'retriever_factory': 'importable',
             'model_called': False, 'index_initialized': False}
@@ -97,7 +96,7 @@ def run_csv(agent, input_path, output_path, *, time_budget_seconds=1050,
             if not isinstance(result.answer, str) or not result.answer.strip() or len(result.answer) > 10000:
                 raise ValueError('Invalid answer length')
             answers[i] = result.answer
-            if result.verification in ('technical_error', 'context_limit', 'time_limit'):
+            if result.verification in ('technical_error', 'context_limit', 'retrieval_limit', 'time_limit'):
                 errors += 1
             print(json.dumps({'row': i + 1, 'status': result.status,
                               'verification': result.verification,
@@ -141,8 +140,11 @@ def main():
             return
         deadline = started + args.time_budget
         agent = build_agent(args.mock, data_dir=data_dir, deadline=deadline)
-        stats = run_csv(agent, args.input, args.output, time_budget_seconds=args.time_budget,
-                        deadline=deadline, question_timeout_seconds=args.question_timeout)
+        try:
+            stats = run_csv(agent, args.input, args.output, time_budget_seconds=args.time_budget,
+                            deadline=deadline, question_timeout_seconds=args.question_timeout)
+        finally:
+            close_retriever(agent.retriever)
         print(json.dumps(stats))
     except Exception as exc:
         # Exception messages and tracebacks may contain credentials or request data.

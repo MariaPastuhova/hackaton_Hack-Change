@@ -8,12 +8,13 @@ import os
 import unittest
 from unittest.mock import patch
 
-from agent_policy import grounded_analysis, same_company, user_evidence_texts, date_in_text
-from agent_dates import related_fragments, validate_fragment
-from legal_agent import LegalAgent
+from agent.policy import grounded_analysis, same_company, user_evidence_texts, date_in_text
+from agent.dates import related_fragments, validate_fragment
+from agent.service import LegalAgent
+from agent.config import AgentConfig
 from legal_types import Fragment, SearchFilters, Message, DateCondition
-from llm_client import ModelConfig, ProxyLLM, ModelError
-from rag_mock import MockRAG
+from agent.llm_client import ModelConfig, ProxyLLM, ModelError
+from agent.mock import MockRAG
 from test_agent import ScriptedModel, candidate
 
 
@@ -241,7 +242,9 @@ class TemporalTests(unittest.TestCase):
                     candidate('Старый адрес.', 'Доставка осуществляется по старому адресу.', 'address'))
                 self.assertEqual(agent.answer(q).status, 'answered')
                 docs = next(p['documents'] for s, p in model.calls if s == 'draft')
-                self.assertNotIn('amendment', [d['chunk_id'] for d in docs])
+                self.assertIn('amendment', [d['chunk_id'] for d in docs])
+                drafting = next(p for s, p in model.calls if s == 'draft')
+                self.assertEqual(drafting['source_applicability']['amendment']['status'], 'not_applicable')
 
     def test_contract_signature_not_used_as_document_as_of(self):
         q = 'Договор подписан 2024-09-03.'
@@ -280,30 +283,34 @@ class ServiceOutputTests(unittest.TestCase):
 
 
 class ContextTests(unittest.TestCase):
-    def test_many_fragments_stop_before_assessment(self):
+    def test_exhausted_context_attempts_stop_before_assessment(self):
         fragments = [Fragment(str(i), str(i), 'Title', 'x' * 19000) for i in range(8)]
         model = ScriptedModel()
-        result = LegalAgent(RecordingRAG(fragments), model).answer('Срок?')
+        result = LegalAgent(RecordingRAG(fragments), model,
+                            config=AgentConfig(rag_context_tokens=5000)).answer('Срок?')
         self.assertEqual(result.verification, 'context_limit')
+        self.assertEqual(result.search_count, 2)
         self.assertEqual([s for s, _ in model.calls], ['analyze'])
 
     def test_metadata_is_included_in_context_budget(self):
         fragments = [Fragment(str(i), str(i), 't' * 900, 'x') for i in range(8)]
         model = ScriptedModel()
-        result = LegalAgent(RecordingRAG(fragments), model, max_context_chars=3000).answer('Срок?')
+        result = LegalAgent(RecordingRAG(fragments), model,
+                            config=AgentConfig(rag_context_tokens=500)).answer('Срок?')
         self.assertEqual(result.verification, 'context_limit')
         self.assertEqual(len(model.calls), 1)
 
     def test_candidate_and_repair_context_are_also_bounded(self):
-        draft = candidate('x' * 8000)
+        draft = candidate('x' * 40000)
         model = ScriptedModel(draft=draft)
-        result = LegalAgent(MockRAG(), model, max_context_chars=4000).answer('Срок?')
+        result = LegalAgent(MockRAG(), model,
+                            config=AgentConfig(llm_context_window=12000)).answer('Срок?')
         self.assertEqual(result.verification, 'context_limit')
         self.assertNotIn('verify', [s for s, _ in model.calls])
 
     def test_proxy_checks_full_request_bytes_before_network(self):
         client = ProxyLLM(ModelConfig('http://unused.invalid', 'test', 'test', max_request_bytes=1024))
-        with patch('llm_client.urlopen') as urlopen:
+        with patch('agent.llm_client.urlopen') as urlopen:
             with self.assertRaisesRegex(ModelError, 'byte limit'):
                 client.complete('analyze', {'text': 'я' * 2000})
             urlopen.assert_not_called()

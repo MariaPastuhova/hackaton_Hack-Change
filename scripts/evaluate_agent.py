@@ -7,12 +7,13 @@ from pathlib import Path
 import math
 import re
 import time
+from zipfile import ZipFile
 
-from agent_dates import validate_fragment
-from legal_agent import LegalAgent
+from agent.dates import validate_fragment
+from agent.service import LegalAgent
 from legal_types import DateCondition, Fragment, Message
-from agent_io import atomic_replace
-from llm_client import ProxyLLM, ModelConfig
+from agent.checkpoints import atomic_replace
+from agent.llm_client import ProxyLLM, ModelConfig
 
 
 class FixtureRetriever:
@@ -31,11 +32,19 @@ def load_cases(materials, suite_path):
         questions = {r['id']: r['question'] for r in csv.DictReader(stream)}
     documents = {}
     kb = (materials / 'knowledge-base').resolve()
+    archive = materials / 'knowledge-base.zip'
+    if not kb.is_dir() and not archive.is_file():
+        raise FileNotFoundError('Expected materials/knowledge-base.zip or unpacked materials/knowledge-base')
     for key, metadata in suite['documents'].items():
         path = (kb / metadata['file']).resolve()
         if not path.is_relative_to(kb):
             raise ValueError('Fixture path must stay within the knowledge base')
-        text = path.read_text(encoding='utf-8-sig')
+        if kb.is_dir():
+            text = path.read_text(encoding='utf-8-sig')
+        else:
+            # Read named members directly, without extracting archive paths.
+            with ZipFile(archive) as zipped:
+                text = zipped.read(metadata['file']).decode('utf-8-sig')
         documents[key] = metadata, text
     cases = []
     seen = set()
@@ -78,6 +87,7 @@ def prepare_manifest(cases):
 class CountingModel:
     def __init__(self, model):
         self.model, self.stages = model, []
+        self.config = getattr(model, 'config', None)
 
     def complete_with_deadline(self, stage, payload, deadline):
         self.stages.append(stage)
@@ -113,12 +123,12 @@ def save_report(report, output):
 
 def main():
     parser = argparse.ArgumentParser()
-    root = Path(__file__).resolve().parent
-    parser.add_argument('--materials', type=Path, default=root.parent / 'materials_of_hacaton')
-    parser.add_argument('--suite', type=Path, default=root / 'evaluation' / 'cases.json')
+    root = Path(__file__).resolve().parents[1]
+    parser.add_argument('--materials', type=Path, default=root / 'materials')
+    parser.add_argument('--suite', type=Path, default=root / 'tests' / 'fixtures' / 'evaluation' / 'cases.json')
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--case', help='Comma-separated case IDs')
-    parser.add_argument('--output', type=Path, default=root / 'evaluation_runs' / 'report.json')
+    parser.add_argument('--output', type=Path, default=root / 'local' / 'eval' / 'report.json')
     parser.add_argument('--time-budget', type=float, default=1050)
     args = parser.parse_args()
     if not math.isfinite(args.time_budget) or args.time_budget <= 0:
