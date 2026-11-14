@@ -75,20 +75,34 @@ backend/requirements.txt, содержимое backend/ и общий корне
 mount ./legal_types.py:/app/legal_types.py, поскольку bind скрывает файлы образа.
 Единственный редактируемый исходник контракта — legal_types.py в корне.
 
-Проверка без RAG и настроенного агента (из корня, с локальным .env):
+Compose также монтирует архив `./materials/knowledge-base.zip` readonly в
+`/data/knowledge-base.zip`. Другой архив задаётся переменной `RAG_KB_HOST_PATH`
+в окружении или корневом `.env`. Внутри backend явно заданы `DATA_DIR=/data`
+и `RAG_KB_PATH=/data/knowledge-base.zip`; пути хоста из `.env` их не заменяют.
+Архив должен существовать до запуска, `create_host_path: false` запрещает
+подмену отсутствующего файла пустым каталогом. Исходная база не копируется в образ.
+
+Production lifespan готовит настоящий RAG и агента перед readiness.
+Для запуска нужны архив и настройки генератора в `.env`; hybrid и rerank также
+требуют настроек соответствующих моделей. Для проверки индекса без сетевых
+обращений задайте `RAG_SEARCH_MODE=bm25` и `RAG_RERANK_ENABLED=false`.
+Создание клиента генератора проверяет его настройки, но не вызывает модель.
+
+Проверка из корня с настроенным `.env`:
 
 ```bash
 docker compose config --quiet
 docker compose build backend
 docker run --rm --network none --entrypoint python "$(docker compose config --images backend)" -c 'import main, legal_types; print(legal_types.__file__)'
-docker compose up -d --no-deps --wait --wait-timeout 60 backend
+docker compose up -d --no-deps --wait --wait-timeout 180 backend
 docker compose exec -T backend python -c 'import main, legal_types; print(legal_types.__file__)'
 docker compose exec -T backend python -c 'import json, urllib.request; print({p: json.load(urllib.request.urlopen("http://127.0.0.1:8000" + p, timeout=5)) for p in ("/system/health", "/system/ready")})'
 ```
 
 Ожидаются /app/legal_types.py, ответы health {"status":"ok"} и ready {"ready":true}.
-POST /chat без настроенного агента возвращает 503. Эти проверки не требуют RAG
-и не обращаются к модели. Postgres не требуется.
+Готовность означает успешную подготовку индекса, в том числе допустимый BM25-fallback.
+Ошибка подготовки прерывает startup. Обращение к `/chat` вызывает модели;
+проверки health/readiness в режиме bm25 без rerank их не вызывают. Postgres не требуется.
 
 ## Время и диагностика
 

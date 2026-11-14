@@ -1,5 +1,4 @@
-# Platform-compatible dependencies for the HTTP adapter.
-# Core agent, proxy client and CSV processing use the standard library.
-fastapi==0.143.2
-uvicorn==0.54.0
-pydantic==2.14.2
+# Platform allowlist; web dependencies are not needed by the CSV submission.
+numpy==2.2.6
+rank-bm25==0.2.2
+httpx==0.28.1

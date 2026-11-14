@@ -9,3 +9,10 @@ def get_agent(request: Request) -> LegalAgent:
     if agent is None:
         raise HTTPException(status_code=503, detail='Legal agent is not configured')
     return agent
+
+
+def get_rag(request: Request):
+    rag = getattr(request.app.state, 'rag', None)
+    if rag is None:
+        raise HTTPException(status_code=503, detail='Retrieval is not configured')
+    return rag
