@@ -123,10 +123,14 @@ for _stage in ('assess', 'draft', 'verify', 'repair'):
 
 class ProxyLLM:
     def __init__(self, config: ModelConfig):
-        parsed_url = urlsplit(config.base_url)
+        try:
+            parsed_url = urlsplit(config.base_url)
+            port = parsed_url.port
+        except ValueError:
+            raise ValueError('Invalid proxy base URL host or port') from None
         if (parsed_url.scheme not in ('http', 'https') or not parsed_url.hostname
                 or parsed_url.username is not None or parsed_url.password is not None
-                or parsed_url.query or parsed_url.fragment):
+                or parsed_url.query or parsed_url.fragment or port == 0):
             raise ValueError('Invalid proxy base URL')
         if not config.api_key.strip() or not config.model.strip():
             raise ValueError('Model and API key must be nonempty')

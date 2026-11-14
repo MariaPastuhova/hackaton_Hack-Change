@@ -18,16 +18,30 @@ from unittest.mock import patch
 from agent.factory import create_server_agent, retriever_factory
 from legal_types import AgentResult
 from agent.llm_client import ModelConfig, ProxyLLM, TASKS
-from submission.solution import run_csv
+from submission.solution import run_csv, preflight
 from test_agent import ScriptedModel
 
 
 class ServerRuntimeTests(unittest.TestCase):
     def test_invalid_url_and_embedded_credentials_rejected(self):
         for url in ('file:///tmp/model', 'https://user:secret@host/v1',
-                    'https://host/v1?key=secret', 'https://host/v1#secret', 'host/v1'):
+                    'https://host/v1?key=secret', 'https://host/v1#secret', 'host/v1',
+                    'http://localhost:not-a-port/v1', 'http://localhost:99999/v1',
+                    'http://localhost:0/v1'):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 ProxyLLM(ModelConfig(url, 'key', 'model'))
+
+    def test_check_rejects_invalid_proxy_ports_before_network_or_index(self):
+        for port in ('not-a-port', '99999'):
+            with self.subTest(port=port), patch.dict(os.environ, {
+                    'LLM_BASE_URL': 'http://localhost:' + port + '/v1',
+                    'LLM_API_KEY': 'key', 'LLM_MODEL': 'model'}, clear=True), \
+                    patch('agent.llm_client.urlopen') as request, \
+                    patch('submission.solution.retriever_factory') as load:
+                with self.assertRaisesRegex(ValueError, 'port'):
+                    preflight('missing', 'missing.csv')
+                request.assert_not_called()
+                load.assert_not_called()
 
     def test_numeric_environment_placeholders_use_defaults(self):
         with patch.dict(os.environ, {'LLM_BASE_URL': 'http://localhost/v1',
