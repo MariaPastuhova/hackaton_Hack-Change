@@ -10,15 +10,15 @@ import unittest
 from unittest.mock import patch
 from urllib.error import URLError
 
-from agent_dates import event_interval, condition_state
-from agent_policy import grounded_analysis
-from legal_agent import LegalAgent
+from agent.dates import event_interval, condition_state
+from agent.policy import grounded_analysis
+from agent.service import LegalAgent
 from legal_types import Fragment, AgentResult
-from llm_client import ProxyLLM, ModelConfig, DeadlineExceeded
-from agent_io import atomic_replace
-from rag_mock import MockRAG
-from solution import run_csv, save_answers, TIME_FALLBACK, TECHNICAL_FALLBACK
-from evaluate_agent import load_cases, prepare_manifest, evaluate_case
+from agent.llm_client import ProxyLLM, ModelConfig, DeadlineExceeded
+from agent.checkpoints import atomic_replace
+from agent.mock import MockRAG
+from submission.solution import run_csv, save_answers, TIME_FALLBACK, TECHNICAL_FALLBACK
+from scripts.evaluate_agent import load_cases, prepare_manifest, evaluate_case
 from test_agent import ScriptedModel, candidate
 from test_agent_limits import RecordingRAG
 import test_agent_limits as limits
@@ -205,7 +205,7 @@ class BatchTests(unittest.TestCase):
                 return AgentResult('answered', 'Готово')
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             source, target = self.paths(directory, [('1', 'a'), ('2', 'b')])
-            with patch('solution.time.monotonic', side_effect=lambda: clock[0]):
+            with patch('submission.solution.time.monotonic', side_effect=lambda: clock[0]):
                 stats = run_csv(Agent(), source, target, time_budget_seconds=10)
             self.assertEqual(stats['attempted'], 1)
             self.assertEqual(self.read(target)[1]['answer'], TIME_FALLBACK)
@@ -257,7 +257,7 @@ class DeadlineTests(unittest.TestCase):
 
     def test_model_timeout_is_limited_by_remaining_budget(self):
         client = ProxyLLM(ModelConfig('http://unused.invalid', 'test', 'test', timeout=45))
-        with patch('llm_client.urlopen') as request:
+        with patch('agent.llm_client.urlopen') as request:
             request.return_value.__enter__.return_value.read.return_value = json.dumps(
                 {'choices': [{'message': {'content': '{}'}}]}).encode()
             client.complete_with_deadline('analyze', {}, time.monotonic() + 1)
@@ -266,7 +266,7 @@ class DeadlineTests(unittest.TestCase):
 
     def test_retry_does_not_sleep_past_budget(self):
         client = ProxyLLM(ModelConfig('http://unused.invalid', 'test', 'test'))
-        with patch('llm_client.urlopen', side_effect=URLError('test')), patch('llm_client.time.sleep') as sleep:
+        with patch('agent.llm_client.urlopen', side_effect=URLError('test')), patch('agent.llm_client.time.sleep') as sleep:
             with self.assertRaises(DeadlineExceeded):
                 client.complete_with_deadline('analyze', {}, time.monotonic() + .1)
             sleep.assert_not_called()
@@ -336,20 +336,20 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(config.api_key, 'test')
 
     def test_mock_cannot_write_submission_in_other_case(self):
-        from solution import main
+        from submission.solution import main
         with patch('sys.argv', ['solution.py', '--mock', '--output', 'SUBMISSION.CSV']), redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as result:
                 main()
         self.assertEqual(result.exception.code, 2)
 
     def test_transient_file_lock_has_bounded_retries(self):
-        with patch('agent_io.Path.replace', side_effect=[PermissionError(), None]) as replace, patch('agent_io.time.sleep') as sleep:
+        with patch('agent.checkpoints.Path.replace', side_effect=[PermissionError(), None]) as replace, patch('agent.checkpoints.time.sleep') as sleep:
             atomic_replace('source', 'target')
         self.assertEqual(replace.call_count, 2)
         self.assertEqual(sleep.call_count, 1)
 
     def test_permanent_file_lock_is_reported(self):
-        with patch('agent_io.Path.replace', side_effect=PermissionError()) as replace, patch('agent_io.time.sleep'):
+        with patch('agent.checkpoints.Path.replace', side_effect=PermissionError()) as replace, patch('agent.checkpoints.time.sleep'):
             with self.assertRaises(PermissionError):
                 atomic_replace('source', 'target')
         self.assertEqual(replace.call_count, 3)

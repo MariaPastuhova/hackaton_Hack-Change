@@ -2,7 +2,7 @@
 from datetime import date
 import re
 from legal_types import DateCondition
-from agent_policy import KINDS, canonical_id, date_in_text, normalized, same_company
+from .policy import KINDS, canonical_id, date_in_text, normalized, same_company
 
 
 def validate_fragment(f):

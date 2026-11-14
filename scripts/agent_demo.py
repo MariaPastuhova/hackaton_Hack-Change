@@ -1,6 +1,6 @@
 """Local console adapter; requires proxy credentials, uses synthetic RAG."""
 import json
-from agent_factory import create_agent
+from agent.factory import create_agent
 from legal_types import Message
 
 

@@ -4,12 +4,12 @@
 
 | Компонент | Точка подключения | Условие готовности |
 |---|---|---|
-| Поиск | Retriever в agent_factory.create_agent | Реальная выдача и согласованные метаданные |
-| CSV | solution.build_agent | Инициализация индекса из входной базы |
-| Backend | agent_api.create_api или прямой вызов LegalAgent.answer | Проверенный маршрут и формат ошибок |
+| Поиск | Retriever в agent.factory.create_agent | Реальная выдача и согласованные метаданные |
+| CSV | submission.solution.build_agent | Инициализация индекса из входной базы |
+| Backend | presentations.app.create_app и app.state.agent | Проверенный маршрут и формат ошибок |
 | Frontend | Результат AgentResult | Отображение ответа, источников и уточнений |
 | Модель | ProxyLLM | Подтверждённый доступ к API |
-| Оценка | evaluate_agent.py | Сохранённый отчёт и разбор ответов |
+| Оценка | scripts/evaluate_agent.py | Сохранённый отчёт и разбор ответов |
 
 ## Контракт поиска v1
 
@@ -37,13 +37,13 @@
 
 ~~~powershell
 git status --short
-python -X utf8 -m unittest discover -s tests -v
-python -X utf8 evaluate_agent.py --prepare-only
+PYTHONPATH=.:backend python3 -m unittest discover -s tests -v
+PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --prepare-only
 git diff --check
 ~~~
 
 Перед публикацией проверяются staged diff, состав зависимостей и отсутствие секретов.
-Публикация выполняется из feature/legal-agent через pull request.
+Исправления выполняются в fix/legal-agent-pre-rag; публикация — отдельным pull request в main.
 Сгенерированные отчёты, CSV, .env, кеши и виртуальные окружения исключаются из коммитов.
 
 Рекомендуемая группировка изменений:
@@ -68,7 +68,7 @@ git push -u origin feature/legal-agent
 - Подтверждена совместимость клиента с прокси платформы.
 - CSV содержит все входные ID и непустые ответы допустимой длины.
 - Измерено время полного запуска с учётом индексации и повторов API.
-- Нужные Python-модули и requirements.txt находятся в корне ZIP.
+- Нужные Python-модули и submission/requirements.txt находятся в корне ZIP.
 - Зависимости соответствуют разрешённому списку платформы.
 - В архиве отсутствуют секреты, отчёты и посторонние компоненты приложения.
 

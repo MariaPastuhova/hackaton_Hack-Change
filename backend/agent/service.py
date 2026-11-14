@@ -5,10 +5,10 @@ import re
 import time
 from legal_types import (AgentResult, Citation, Fragment, LanguageModel, Message,
                          Retriever, SearchFilters, RetrievalLimitError)
-from llm_client import ModelError, DeadlineExceeded
-from agent_policy import (grounded_analysis, user_evidence_texts, missing_codes,
+from .llm_client import ModelError, DeadlineExceeded
+from .policy import (grounded_analysis, user_evidence_texts, missing_codes,
                           missing_labels, clarification_text)
-from agent_dates import (validate_fragment, applicable, related_fragments,
+from .dates import (validate_fragment, applicable, related_fragments,
                          conflicting_revisions, temporal_missing, condition_state)
 
 

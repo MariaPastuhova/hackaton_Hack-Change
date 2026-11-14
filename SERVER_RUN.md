@@ -2,7 +2,7 @@
 
 ## Подключение поиска
 
-solution.py по умолчанию загружает create_retriever из корневого rag_retriever.py.
+submission/solution.py по умолчанию загружает create_retriever из корневого rag_retriever.py.
 Переменная RETRIEVER_FACTORY позволяет задать другое module:function. Если платформа
 не разрешает пользовательские переменные, использовать имя по умолчанию.
 
@@ -20,7 +20,7 @@ Retriever с существующим контрактом search. Контра�
 ## Проверки
 
 ```powershell
-python -X utf8 -m unittest discover -s tests -q
+PYTHONPATH=.:backend python3 -m unittest discover -s tests -q
 ```
 
 Тест отдельного процесса использует HTTP-имитацию прокси с подготовленными
@@ -29,8 +29,8 @@ python -X utf8 -m unittest discover -s tests -q
 В серверном окружении с предоставленными настройками:
 
 ```powershell
-python solution.py --check
-python solution.py
+PYTHONPATH=.:backend python3 -m submission.solution --check
+PYTHONPATH=.:backend python3 -m submission.solution
 ```
 
 --check проверяет конфигурацию клиента, TOP_K, наличие вопросов и базы и импорт
@@ -38,21 +38,31 @@ python solution.py
 Проверка не подтверждает содержимое базы, доступность API или качество поиска.
 Прокси доступен только на платформе. Локальные реквизиты не предоставляются.
 
-## Состав ZIP
+## Состав ZIP и Docker
 
-Разместить в корне архива:
+После переноса исходники находятся в backend/agent, submission и scripts.
+Сборщик scripts/build_submission.py пока не реализован; простой ZIP репозитория
+не является платформенным артефактом. До первого сабмита нужен экспорт по явной
+карте модулей с переписыванием импортов через AST. Например:
+agent/service.py → legal_agent.py, agent/policy.py → agent_policy.py,
+agent/dates.py → agent_dates.py, agent/config.py → agent_config.py,
+agent/llm_client.py → llm_client.py, agent/factory.py → agent_factory.py,
+agent/checkpoints.py → agent_io.py, rag/factory.py → rag_retriever.py.
+Общий legal_types.py копируется из единственного исходника; solution.py и
+requirements.txt — из submission/. Экспортированные файлы не редактируются.
+Боевой артефакт не требует agent/mock.py: мок загружается только в локальном режиме.
 
-- solution.py, agent_factory.py, agent_io.py;
-- legal_agent.py, legal_types.py, agent_policy.py, agent_dates.py, llm_client.py;
-- rag_mock.py, поскольку он импортируется фабрикой для локального режима;
-- rag_retriever.py и остальные корневые модули настоящего поиска;
-- requirements.txt с разрешёнными зафиксированными зависимостями.
+Не включать .env, тестовые фабрики, tests, frontend, входную базу, вопросы и отчёты.
+Проверить артефакт из чистого каталога без исходного backend на PYTHONPATH.
+submission/requirements.txt содержит разрешённые версии HTTP-зависимостей;
+ядро и CSV используют стандартную библиотеку. Зависимости RAG сверить отдельно;
+backend/requirements.txt целиком в сабмит не копировать.
 
-Не включать .env, тестовые фабрики, tests, evaluation, frontend, backend, входную
-базу, вопросы и результаты запусков. До отправки проверить архив из чистой папки.
-Зависимости настоящего RAG отдельно сверить со списком организаторов.
-Текущий requirements.txt содержит зависимости HTTP-адаптера; ядро агента,
-модельный клиент и обработчик CSV используют стандартную библиотеку.
+Ответственному за развёртывание: Dockerfile остаётся в backend, но build context
+нужен корневой. Явно копировать backend/requirements.txt, backend/ и legal_types.py.
+При bind-mount ./backend:/app добавить readonly mount ./legal_types.py:/app/legal_types.py,
+поскольку bind скрывает файл из образа. Отдельно проверить образ и dev-режим.
+Текущие Docker-настройки ещё не обновлены. Postgres возвращать не требуется.
 
 ## Время и диагностика
 

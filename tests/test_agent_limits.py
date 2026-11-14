@@ -8,12 +8,12 @@ import os
 import unittest
 from unittest.mock import patch
 
-from agent_policy import grounded_analysis, same_company, user_evidence_texts, date_in_text
-from agent_dates import related_fragments, validate_fragment
-from legal_agent import LegalAgent
+from agent.policy import grounded_analysis, same_company, user_evidence_texts, date_in_text
+from agent.dates import related_fragments, validate_fragment
+from agent.service import LegalAgent
 from legal_types import Fragment, SearchFilters, Message, DateCondition
-from llm_client import ModelConfig, ProxyLLM, ModelError
-from rag_mock import MockRAG
+from agent.llm_client import ModelConfig, ProxyLLM, ModelError
+from agent.mock import MockRAG
 from test_agent import ScriptedModel, candidate
 
 
@@ -303,7 +303,7 @@ class ContextTests(unittest.TestCase):
 
     def test_proxy_checks_full_request_bytes_before_network(self):
         client = ProxyLLM(ModelConfig('http://unused.invalid', 'test', 'test', max_request_bytes=1024))
-        with patch('llm_client.urlopen') as urlopen:
+        with patch('agent.llm_client.urlopen') as urlopen:
             with self.assertRaisesRegex(ModelError, 'byte limit'):
                 client.complete('analyze', {'text': 'я' * 2000})
             urlopen.assert_not_called()

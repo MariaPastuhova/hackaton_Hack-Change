@@ -8,19 +8,19 @@
 | Файл | Назначение |
 |---|---|
 | legal_types.py | Форматы сообщений, источников, дат, фильтров и результата |
-| legal_agent.py | Последовательность поиска, формирования и проверки ответа |
-| agent_policy.py | Проверка текстовых оснований фильтров, нормализация контрагентов, шаблоны уточнений |
-| agent_dates.py | Применимость редакций и изменений к датам и периодам |
-| llm_client.py | Клиент OpenAI-совместимого API и инструкции этапов |
-| agent_factory.py | Сборка агента с переданной реализацией поиска |
-| agent_io.py | Атомарная запись результатов с ограниченными повторами |
-| rag_mock.py | Синтетические поисковые результаты для тестирования |
-| solution.py | Чтение questions.csv и запись submission.csv |
-| agent_api.py | HTTP-адаптер POST /chat |
-| agent_demo.py | Консольный диалог с историей и тестовыми источниками |
-| evaluate_agent.py | Оценка модели на вручную выбранном контексте |
+| backend/agent/service.py | Последовательность поиска, формирования и проверки ответа |
+| backend/agent/policy.py | Проверка текстовых оснований фильтров, нормализация контрагентов, шаблоны уточнений |
+| backend/agent/dates.py | Применимость редакций и изменений к датам и периодам |
+| backend/agent/llm_client.py | Клиент OpenAI-совместимого API и инструкции этапов |
+| backend/agent/factory.py | Сборка агента с переданной реализацией поиска |
+| backend/agent/checkpoints.py | Атомарная запись результатов с ограниченными повторами |
+| backend/agent/mock.py | Синтетические поисковые результаты для тестирования |
+| submission/solution.py | Чтение questions.csv и запись submission.csv |
+| backend/presentations/routers/chat.py | HTTP-адаптер POST /chat |
+| scripts/agent_demo.py | Консольный диалог с историей и тестовыми источниками |
+| scripts/evaluate_agent.py | Оценка модели на вручную выбранном контексте |
 | tests/ | Автоматические проверки логики и адаптеров |
-| evaluation/ | Проверочные сценарии и порядок оценки |
+| tests/fixtures/evaluation/ | Проверочные сценарии и порядок оценки |
 
 ## Обработка запроса
 
@@ -48,7 +48,7 @@ class ProductionRetriever:
     def search(self, query: str, filters: SearchFilters, top_k: int = 8) -> list[Fragment]:
         ...
 
-from agent_factory import create_agent
+from agent.factory import create_agent
 
 agent = create_agent(retriever=ProductionRetriever())
 result = agent.answer("Вопрос", history=[])
@@ -124,7 +124,7 @@ specification_signed / gt / 2024-10-01 с выдержкой из докумен
 
 ~~~powershell
 $env:MOCK_RAG_SCENARIO = 'found'
-python agent_demo.py
+PYTHONPATH=.:backend python3 -m scripts.agent_demo
 ~~~
 
 Сценарии поиска: found, empty, revisions, amendment, injection.
@@ -133,7 +133,7 @@ python agent_demo.py
 ## CSV
 
 ~~~powershell
-python solution.py
+PYTHONPATH=.:backend python3 -m submission.solution
 ~~~
 
 Вход: DATA_DIR/questions.csv; DATA_DIR по умолчанию равен data.
@@ -151,21 +151,21 @@ python solution.py
 Локальный запуск с синтетическим поиском:
 
 ~~~powershell
-python solution.py --mock --input path\questions.csv --output mock_output.csv
+PYTHONPATH=.:backend python3 -m submission.solution --mock --input path\questions.csv --output mock_output.csv
 ~~~
 
-Для платформы реализация поиска подключается в solution.build_agent().
-Необходимые Python-модули и requirements.txt размещаются в корне ZIP.
+Для платформы реализация поиска подключается в submission.solution.build_agent().
+Необходимые Python-модули и submission/requirements.txt размещаются в корне ZIP.
 Подготовка индекса должна учитывать предоставленный архив базы знаний.
 Без подключённого Retriever сборка завершается ошибкой конфигурации.
 
 ## HTTP
 
 ~~~python
-from agent_api import create_api
-from agent_factory import create_agent
+from presentations.app import create_app
+from agent.factory import create_agent
 
-app = create_api(create_agent(retriever=production_retriever))
+app = create_app(agent=create_agent(retriever=production_retriever))
 ~~~
 
 POST /chat:
@@ -177,7 +177,10 @@ POST /chat:
 Ответ содержит status, answer, sources, citations, missing_information, search_count и verification.
 Статусы: answered, partial, needs_clarification, insufficient_evidence.
 История передаётся явно. Синхронный вызов выполняется в threadpool.
-Импорт корневых модулей должен быть доступен из окружения backend.
+Маршрут включён в существующее приложение presentations.app; dependency получает
+готовый агент из app.state.agent. До подключения агента маршрут возвращает 503.
+При интеграции создавать индекс, клиентов и агент один раз в lifespan, там же
+закрывать принадлежащие приложению ресурсы. Локальный PYTHONPATH — .:backend.
 
 ## Ограничения и проверки
 
@@ -207,13 +210,13 @@ Deadline проверяется между этапами. HTTP-тайм-аут 
 Устойчивость к промпт-инъекциям оценивается отдельными прогонами.
 
 ~~~powershell
-python -X utf8 -m unittest discover -s tests -v
-python -X utf8 evaluate_agent.py --prepare-only
+PYTHONPATH=.:backend python3 -m unittest discover -s tests -v
+PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --prepare-only
 ~~~
 
 Автоматические тесты используют заранее заданные ответы модели.
 Они проверяют логику программы, но не юридическую точность настоящей модели.
-Порядок живой оценки описан в evaluation/README.md; интеграционные задачи — в TEAM_HANDOFF.md.
+Порядок живой оценки описан в tests/fixtures/evaluation/README.md; интеграционные задачи — в TEAM_HANDOFF.md.
 
 
 ## Совместимость с Retriever v1
@@ -242,5 +245,5 @@ python -X utf8 evaluate_agent.py --prepare-only
 Порядок запуска и состав ZIP описаны в SERVER_RUN.md. Подключение поиска выполняется
 через RETRIEVER_FACTORY (по умолчанию rag_retriever:create_retriever).
 Фабрика принимает data_dir и deadline, создаёт индекс один раз и возвращает
-Retriever с согласованным интерфейсом. python solution.py --check проверяет
+Retriever с согласованным интерфейсом. PYTHONPATH=.:backend python3 -m submission.solution --check проверяет
 конфигурацию без индексации и вызовов модели. Прокси доступен только на платформе.

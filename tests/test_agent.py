@@ -9,12 +9,12 @@ import unittest
 from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from legal_agent import LegalAgent, validate_candidate
+from agent.service import LegalAgent, validate_candidate
 from legal_types import Fragment, Message, SearchFilters, AgentResult
-from rag_mock import MockRAG
-from llm_client import ModelConfig, ModelError, ProxyLLM
-from solution import run_csv
-from agent_factory import create_agent
+from agent.mock import MockRAG
+from agent.llm_client import ModelConfig, ModelError, ProxyLLM
+from submission.solution import run_csv
+from agent.factory import create_agent
 
 
 def candidate(text='Уведомление направляется за 30 календарных дней.', quote=None, source='mock-1'):

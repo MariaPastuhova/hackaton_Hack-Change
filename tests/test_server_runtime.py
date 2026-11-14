@@ -15,10 +15,10 @@ from contextlib import redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-from agent_factory import create_server_agent, retriever_factory
+from agent.factory import create_server_agent, retriever_factory
 from legal_types import AgentResult
-from llm_client import ModelConfig, ProxyLLM, TASKS
-from solution import run_csv
+from agent.llm_client import ModelConfig, ProxyLLM, TASKS
+from submission.solution import run_csv
 from test_agent import ScriptedModel
 
 
@@ -43,8 +43,8 @@ class ServerRuntimeTests(unittest.TestCase):
                 retriever_factory()
 
     def test_expired_startup_budget_does_not_initialize_index(self):
-        with patch('agent_factory.ProxyLLM'), patch('agent_factory.ModelConfig'), \
-                patch('agent_factory.retriever_factory') as loader:
+        with patch('agent.factory.ProxyLLM'), patch('agent.factory.ModelConfig'), \
+                patch('agent.factory.retriever_factory') as loader:
             with self.assertRaises(TimeoutError):
                 create_server_agent('data', time.monotonic() - 1)
         loader.return_value.assert_not_called()
@@ -90,11 +90,11 @@ class ServerRuntimeTests(unittest.TestCase):
             with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
                 root = Path(directory)
                 source = Path(__file__).resolve().parents[1]
-                for name in ('solution', 'agent_factory', 'agent_io', 'legal_agent',
-                             'legal_types', 'agent_policy', 'agent_dates', 'llm_client', 'rag_mock'):
-                    shutil.copy2(source / (name + '.py'), root)
+                shutil.copy2(source / 'legal_types.py', root)
+                shutil.copytree(source / 'backend' / 'agent', root / 'agent')
+                shutil.copytree(source / 'submission', root / 'submission')
                 (root / 'fixture_retriever.py').write_text(
-                    'from rag_mock import MockRAG\n'
+                    'from agent.mock import MockRAG\n'
                     'class FixtureRetriever:\n'
                     '    def search(self, query, filters, top_k=8):\n'
                     '        return MockRAG().search(query, filters, top_k)\n'
@@ -111,8 +111,9 @@ class ServerRuntimeTests(unittest.TestCase):
                            LLM_API_KEY='test-secret-not-for-logs', LLM_MODEL='fixture-model',
                            RETRIEVER_FACTORY='fixture_retriever:create_retriever',
                            TOP_K='8', DATA_DIR='data', MAX_TOKENS='1000', TEMPERATURE='0')
+                env.pop('PYTHONPATH', None)
                 def run(*args):
-                    return subprocess.run([sys.executable, '-X', 'utf8', 'solution.py', *args],
+                    return subprocess.run([sys.executable, '-X', 'utf8', '-m', 'submission.solution', *args],
                                           cwd=root, env=env, capture_output=True, text=True,
                                           encoding='utf-8', timeout=20)
                 check = run('--check')

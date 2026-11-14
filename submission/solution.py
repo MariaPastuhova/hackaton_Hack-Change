@@ -1,4 +1,4 @@
-"""CSV adapter. Root-level modules are compatible with the submission layout.
+"""CSV adapter; platform layout requires a separate export build.
 
 Production retrieval is loaded once through RETRIEVER_FACTORY before processing.
 """
@@ -10,9 +10,9 @@ import json
 import sys
 import time
 from pathlib import Path
-from agent_factory import create_agent, create_server_agent, retriever_factory
-from llm_client import ModelConfig, ProxyLLM
-from agent_io import atomic_replace
+from agent.factory import create_agent, create_server_agent, retriever_factory
+from agent.llm_client import ModelConfig, ProxyLLM
+from agent.checkpoints import atomic_replace
 
 
 def build_agent(allow_mock=False, *, data_dir=None, deadline=None):

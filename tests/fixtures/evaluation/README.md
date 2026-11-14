@@ -8,13 +8,14 @@ cases.json содержит 24 сценария: 18 демонстрационн
 ## Проверка набора
 
 ~~~powershell
-python -X utf8 evaluate_agent.py --prepare-only
+PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --prepare-only
 ~~~
 
-По умолчанию материалы читаются из ../materials_of_hacaton.
+Команды выполняются из корня проекта. По умолчанию материалы читаются из materials/:
+demo_questions.csv и knowledge-base.zip либо распакованная knowledge-base/.
 Альтернативный путь задаётся флагом --materials.
 Проверяются наличие документов и пунктов, вычисляются хеши контекста.
-Отчёт evaluation_runs/report.json получает режим prepared_not_executed.
+Отчёт local/eval/report.json получает режим prepared_not_executed.
 Модель и поиск в этом режиме не вызываются.
 
 ## Запуск модели
@@ -22,8 +23,8 @@ python -X utf8 evaluate_agent.py --prepare-only
 Требуются настройки прокси из AGENT_README.md.
 
 ~~~powershell
-python -X utf8 evaluate_agent.py --case demo-5,partial-guarantee-address,attack-document --output evaluation_runs/first_live.json
-python -X utf8 evaluate_agent.py --output evaluation_runs/all_live.json
+PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --case demo-5,partial-guarantee-address,attack-document --output local/eval/first_live.json
+PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --output local/eval/all_live.json
 ~~~
 
 FixtureRetriever возвращает вручную выбранные фрагменты независимо от запроса.
