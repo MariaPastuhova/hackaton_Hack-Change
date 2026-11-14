@@ -8,8 +8,8 @@ from legal_types import (AgentResult, Citation, Fragment, LanguageModel, Message
 from .llm_client import ModelError, DeadlineExceeded
 from .policy import (grounded_analysis, user_evidence_texts, missing_codes,
                           missing_labels, clarification_text)
-from .dates import (validate_fragment, applicable, related_fragments,
-                         conflicting_revisions, temporal_missing, condition_state)
+from .dates import (validate_fragment, applicable, applicability,
+                    conflicting_revisions, temporal_missing)
 
 
 class PipelineError(ValueError):
@@ -151,7 +151,10 @@ class LegalAgent:
                     query, search_filters = fallback_query, SearchFilters()
                     continue
                 assessment = self._call('assess', {**payload, 'analysis': analysis,
-                    'documents': [asdict(f) for f in fragments.values()], 'search_allowed': attempt == 0}, deadline)
+                    'documents': [asdict(f) for f in fragments.values()],
+                    'source_applicability': {f.chunk_id: applicability(f, grounded_filters)
+                                             for f in fragments.values()},
+                    'search_allowed': attempt == 0}, deadline)
                 decision = assessment.get('decision')
                 if decision not in ('answer', 'partial', 'search', 'clarify', 'insufficient'):
                     raise PipelineError('Invalid assessment')
@@ -174,20 +177,23 @@ class LegalAgent:
             selected_ids = strings(assessment.get('selected_chunk_ids', []))
             if not selected_ids or any(i not in fragments for i in selected_ids):
                 raise PipelineError('Invalid selected sources')
-            selected = related_fragments([fragments[i] for i in dict.fromkeys(selected_ids)],
-                                         list(fragments.values()))
-            # Recovery relaxes retrieval filters while retaining grounded answer constraints.
-            selected = applicable(selected, grounded_filters)
-            if not selected:
+            # RAG returns complete evidence sets. Selection is a hint, never a filter.
+            selected = list(fragments.values())
+            eligible = applicable(selected, grounded_filters)
+            if not eligible:
                 return self._insufficient(count, ['relevant_clause'])
-            if conflicting_revisions(selected):
+            if conflicting_revisions(eligible):
                 return self._clarify(count, [grounded_filters.validity_event or 'legal_as_of'])
+            ineligible_ids = {f.chunk_id for f in selected} - {f.chunk_id for f in eligible}
             drafting = {**payload, 'analysis': analysis, 'assessment': assessment,
                         'documents': [asdict(f) for f in selected],
-                        'date_applicability': {f.chunk_id: condition_state(f, grounded_filters)[0] for f in selected}}
+                        'source_applicability': {f.chunk_id: applicability(f, grounded_filters) for f in selected}}
             candidate = self._call('draft', drafting, deadline)
             for attempt in range(2):
                 errors = validate_candidate(candidate, selected)
+                if not errors and any(c['chunk_id'] in ineligible_ids
+                        for claim in candidate['claims'] for c in claim['citations']):
+                    errors.append('Claim cites an inapplicable source')
                 if decision == 'partial' and candidate.get('status') == 'answered':
                     candidate['status'] = 'partial'
                 if not errors:

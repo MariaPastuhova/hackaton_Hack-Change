@@ -85,7 +85,7 @@ document_revision,contract_document,relevant_clause,penalty_amount,other.
 заменяет дату спецификации. Если метаданных нет, проверь условия в самом тексте.
 Если search_allowed=false,
 не выбирай search. При наличии подтвержденной части предпочитай partial полному отказу.''',
- 'draft': '''Составь краткий ответ по выбранным основаниям. Исправь ложные предпосылки,
+ 'draft': '''Составь краткий ответ по полному комплекту оснований. Исправь ложные предпосылки,
 в том числе из предыдущего ответа ассистента. Не скрывай недостаток информации.
 Верни status: answered|partial, claims: [{text: одно юридически значимое утверждение,
 citations:[{chunk_id,quote: точная непрерывная цитата}]}],
@@ -110,7 +110,15 @@ for _stage in ('assess', 'draft', 'verify', 'repair'):
         'missing metadata, an export date, or the latest version alone. Filters are '
         'retrieval hints; verify applicability using original text, including '
         'conditions and exceptions. document_id identifies a concrete document/version. '
-        'Source offsets are technical metadata, not legal clause numbers.')
+        'Source offsets are technical metadata, not legal clause numbers. '
+        'documents contains the complete accepted retrieval sets. selected_chunk_ids '
+        'is only a hint about main grounds; check every supplied source for exceptions '
+        'and conditions, including other documents without explicit links. '
+        'source_applicability is a technical assessment outside the original text. '
+        'A not_applicable source cannot support a claim about the requested contract '
+        'or date; its presence does not transfer its terms to another contract. '
+        'An unknown assessment requires checking the original text; it does not '
+        'confirm applicability or unlimited validity.')
 
 
 class ProxyLLM:

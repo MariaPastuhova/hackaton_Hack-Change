@@ -115,7 +115,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(result.verification, 'technical_error')
         self.assertNotIn('private infrastructure detail', result.answer)
 
-    def test_expired_revision_removed(self):
+    def test_expired_revision_retained_as_inapplicable(self):
         model = ScriptedModel(
             analyze={'query': 'срок', 'filters': {'event_date': '2026-05-01'},
                      'filter_evidence': {'event_date': 'Срок на 2026-05-01?'}},
@@ -125,7 +125,9 @@ class AgentTests(unittest.TestCase):
         result = LegalAgent(MockRAG('revisions'), model).answer('Срок на 2026-05-01?')
         self.assertEqual(result.status, 'answered')
         docs = next(p['documents'] for s, p in model.calls if s == 'draft')
-        self.assertEqual([d['chunk_id'] for d in docs], ['mock-2'])
+        self.assertEqual([d['chunk_id'] for d in docs], ['mock-1', 'mock-2'])
+        drafting = next(p for s, p in model.calls if s == 'draft')
+        self.assertEqual(drafting['source_applicability']['mock-1']['status'], 'not_applicable')
 
     def test_amendment_preserved(self):
         model = ScriptedModel(

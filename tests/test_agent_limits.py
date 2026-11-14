@@ -241,7 +241,9 @@ class TemporalTests(unittest.TestCase):
                     candidate('Старый адрес.', 'Доставка осуществляется по старому адресу.', 'address'))
                 self.assertEqual(agent.answer(q).status, 'answered')
                 docs = next(p['documents'] for s, p in model.calls if s == 'draft')
-                self.assertNotIn('amendment', [d['chunk_id'] for d in docs])
+                self.assertIn('amendment', [d['chunk_id'] for d in docs])
+                drafting = next(p for s, p in model.calls if s == 'draft')
+                self.assertEqual(drafting['source_applicability']['amendment']['status'], 'not_applicable')
 
     def test_contract_signature_not_used_as_document_as_of(self):
         q = 'Договор подписан 2024-09-03.'

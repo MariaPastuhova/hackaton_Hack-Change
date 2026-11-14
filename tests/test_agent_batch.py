@@ -56,7 +56,9 @@ class PeriodTests(unittest.TestCase):
         self.assertEqual(result.status, 'answered')
         self.assertEqual([f.document_id for f in result.sources], ['reg2023'])
         docs = next(p['documents'] for s, p in model.calls if s == 'draft')
-        self.assertEqual([f['chunk_id'] for f in docs], ['old'])
+        self.assertEqual([f['chunk_id'] for f in docs], ['old', 'new'])
+        drafting = next(p for s, p in model.calls if s == 'draft')
+        self.assertEqual(drafting['source_applicability']['new']['status'], 'not_applicable')
 
     def test_year_crossing_revision_change_requires_clarification(self):
         q = 'Договор подписан в 2025 году. Нужно ли было одобрение?'
