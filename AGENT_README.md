@@ -13,6 +13,7 @@
 | backend/agent/dates.py | Применимость редакций и изменений к датам и периодам |
 | backend/agent/llm_client.py | Клиент OpenAI-совместимого API и инструкции этапов |
 | backend/agent/factory.py | Сборка агента с переданной реализацией поиска |
+| backend/agent/config.py | Явные настройки агента и общий разбор окружения |
 | backend/agent/checkpoints.py | Атомарная запись результатов с ограниченными повторами |
 | backend/agent/mock.py | Синтетические поисковые результаты для тестирования |
 | submission/solution.py | Чтение questions.csv и запись submission.csv |
@@ -113,7 +114,12 @@ specification_signed / gt / 2024-10-01 с выдержкой из докумен
 | Модель | LLM_MODEL, OPENAI_MODEL, GEN_MODEL |
 | Генерация | TEMPERATURE: 0; MAX_TOKENS: 3000 |
 | HTTP | LLM_TIMEOUT: 45 секунд; LLM_RETRIES: 2, максимум 3 |
-| Поиск | TOP_K: 8, допустимо 1–30 |
+| Итоговая выдача агенту | AGENT_RETRIEVAL_TOP_K: 8, допустимо 1–30 |
+
+TOP_K принадлежит RagConfig и задаёт кандидатов каждой первичной ветки поиска
+(принято 40). Агент его не читает. AGENT_RETRIEVAL_TOP_K ограничивает весь конечный
+список Fragment, включая условия и изменения. Общий AgentConfig используется
+обеими фабриками и --check. Непустые неверные значения отклоняются при создании.
 
 К адресу API добавляется /chat/completions. Префикс /v1 указывается в адресе при необходимости.
 Секреты не сохраняются в исходниках и журналах.

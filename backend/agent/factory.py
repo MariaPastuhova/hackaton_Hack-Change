@@ -6,15 +6,17 @@ from pathlib import Path
 import time
 from .service import LegalAgent
 from .llm_client import ModelConfig, ProxyLLM
+from .config import AgentConfig
 
 
 def create_agent(*, retriever=None, allow_mock=False):
+    config = AgentConfig.from_env()
     if retriever is None:
         if not allow_mock:
             raise RuntimeError('Real RAG not connected. Supply retriever explicitly; mocks are local-only.')
         from .mock import MockRAG
         retriever = MockRAG(os.getenv('MOCK_RAG_SCENARIO', 'found'))
-    return LegalAgent(retriever, ProxyLLM(ModelConfig.from_env()), int(os.getenv('TOP_K', '8')))
+    return LegalAgent(retriever, ProxyLLM(ModelConfig.from_env()), config.retrieval_top_k)
 
 
 def retriever_factory():
@@ -32,10 +34,8 @@ def retriever_factory():
 def create_server_agent(data_dir, deadline):
     """Initialize the model and index once within the shared process budget."""
     deadline = deadline if deadline is not None else time.monotonic() + 1050
+    config = AgentConfig.from_env()
     model = ProxyLLM(ModelConfig.from_env())
-    top_k = int(os.getenv('TOP_K', '8'))
-    if not 1 <= top_k <= 30:
-        raise ValueError('TOP_K must be between 1 and 30')
     factory = retriever_factory()
     if time.monotonic() >= deadline:
         raise TimeoutError('Startup time budget exhausted')
@@ -47,4 +47,4 @@ def create_server_agent(data_dir, deadline):
         raise TypeError('Production factory must return a real Retriever')
     if time.monotonic() >= deadline:
         raise TimeoutError('Startup time budget exhausted')
-    return LegalAgent(retriever, model, top_k)
+    return LegalAgent(retriever, model, config.retrieval_top_k)

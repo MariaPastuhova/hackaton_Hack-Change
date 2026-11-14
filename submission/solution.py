@@ -13,6 +13,7 @@ from pathlib import Path
 from agent.factory import create_agent, create_server_agent, retriever_factory
 from agent.llm_client import ModelConfig, ProxyLLM
 from agent.checkpoints import atomic_replace
+from agent.config import AgentConfig
 
 
 def build_agent(allow_mock=False, *, data_dir=None, deadline=None):
@@ -23,10 +24,8 @@ def build_agent(allow_mock=False, *, data_dir=None, deadline=None):
 
 def preflight(data_dir, input_path):
     """Validate wiring without constructing an index or sending model requests."""
+    AgentConfig.from_env()
     ProxyLLM(ModelConfig.from_env())
-    top_k = int(os.getenv('TOP_K', '8'))
-    if not 1 <= top_k <= 30:
-        raise ValueError('TOP_K must be between 1 and 30')
     if not Path(input_path).is_file():
         raise FileNotFoundError('Question file missing')
     root = Path(data_dir)
