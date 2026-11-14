@@ -52,3 +52,5 @@ AGENTS.md
 /materials/
 
 /local/
+
+/backend/legal_types.py
