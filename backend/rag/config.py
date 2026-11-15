@@ -132,7 +132,7 @@ class ProxyConfig:
         if not valid:
             raise ValueError('Invalid proxy URL or port')
         if not self.api_key.strip():
-            raise ValueError('LLM_API_KEY or OPENAI_API_KEY is required')
+            raise ValueError('RAG_API_KEY, LLM_API_KEY or OPENAI_API_KEY is required')
         if (type(self.timeout_seconds) not in (int, float)
                 or not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0):
             raise ValueError('RAG_API_TIMEOUT_SECONDS must be positive and finite')
@@ -142,8 +142,8 @@ class ProxyConfig:
     @classmethod
     def from_env(cls, environ=None, *, require_embeddings=True, require_rerank=True):
         env = os.environ if environ is None else environ
-        config = cls(_value(env, 'LLM_BASE_URL', 'BASE_URL', 'OPENAI_BASE_URL'),
-                     _value(env, 'LLM_API_KEY', 'OPENAI_API_KEY'),
+        config = cls(_value(env, 'RAG_BASE_URL', 'LLM_BASE_URL', 'BASE_URL', 'OPENAI_BASE_URL'),
+                     _value(env, 'RAG_API_KEY', 'LLM_API_KEY', 'OPENAI_API_KEY'),
                      _value(env, 'EMB_MODEL'), _value(env, 'RERANKER_MODEL'),
                      _number(env, 'RAG_API_TIMEOUT_SECONDS', 60, float),
                      _number(env, 'RAG_API_MAX_RETRIES', 2))

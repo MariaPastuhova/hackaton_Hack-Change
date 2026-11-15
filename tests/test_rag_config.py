@@ -47,6 +47,34 @@ class RagConfigTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 ProxyConfig(url, 'key')
 
+    def test_separate_rag_endpoint_does_not_change_generator_credentials(self):
+        from agent.llm_client import ModelConfig
+        env = {'LLM_BASE_URL': 'https://integrate.api.nvidia.com/v1',
+               'LLM_API_KEY': 'generator-secret', 'LLM_MODEL': 'generator',
+               'RAG_BASE_URL': 'http://127.0.0.1:8081/v1', 'RAG_API_KEY': 'retrieval-secret',
+               'EMB_MODEL': 'BAAI/bge-m3', 'RERANKER_MODEL': 'Qwen/Qwen3-Reranker-8B'}
+        with patch.dict(os.environ, env, clear=True):
+            rag = ProxyConfig.from_env()
+            generator = ModelConfig.from_env()
+        self.assertEqual(rag.base_url, env['RAG_BASE_URL'])
+        self.assertEqual(rag.api_key, env['RAG_API_KEY'])
+        self.assertEqual(generator.base_url, env['LLM_BASE_URL'])
+        self.assertEqual(generator.api_key, env['LLM_API_KEY'])
+        self.assertNotIn(env['RAG_API_KEY'], repr(rag))
+
+    def test_empty_rag_overrides_preserve_the_platform_shared_proxy(self):
+        rag = ProxyConfig.from_env({'RAG_BASE_URL': ' ', 'RAG_API_KEY': '',
+            'LLM_BASE_URL': 'http://platform/v1', 'LLM_API_KEY': 'platform-key',
+            'EMB_MODEL': 'emb', 'RERANKER_MODEL': 'rank'})
+        self.assertEqual(rag.base_url, 'http://platform/v1')
+        self.assertEqual(rag.api_key, 'platform-key')
+
+    def test_rag_can_be_used_without_generator_configuration(self):
+        rag = ProxyConfig.from_env({'RAG_BASE_URL': 'http://retrieval/v1',
+            'RAG_API_KEY': 'retrieval-key', 'EMB_MODEL': 'emb'}, require_rerank=False)
+        self.assertEqual(rag.base_url, 'http://retrieval/v1')
+        self.assertEqual(rag.api_key, 'retrieval-key')
+
     def test_resolver_import_is_lightweight_and_never_reads_env(self):
         script = """
 import os, socket, sys

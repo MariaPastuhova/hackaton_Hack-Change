@@ -1,0 +1,87 @@
+diff --git a/RAG_README.md b/RAG_README.md
+index ffe397e..ad88057 100644
+--- a/RAG_README.md
++++ b/RAG_README.md
+@@ -33,11 +33,17 @@ python3 -m scripts.rag_cli --data-dir materials --query 'Адрес достав
+ ```
+ 
+ Для hybrid/dense нужны `EMB_MODEL`, URL прокси и ключ. Для включённого rerank
+-нужен `RERANKER_MODEL`. Приоритет URL: `LLM_BASE_URL`, `BASE_URL`,
+-`OPENAI_BASE_URL`; ключа: `LLM_API_KEY`, `OPENAI_API_KEY`. Модели берутся из
++нужен `RERANKER_MODEL`. Приоритет URL: `RAG_BASE_URL`, `LLM_BASE_URL`, `BASE_URL`,
++`OPENAI_BASE_URL`; ключа: `RAG_API_KEY`, `LLM_API_KEY`, `OPENAI_API_KEY`. Модели берутся из
+ окружения без подстановки названий и без добавления `/v1` к URL.
+ RAG не загружает `.env` автоматически и не читает окружение при импорте.
+ 
++`RAG_BASE_URL` и `RAG_API_KEY` необязательны. Они позволяют оставить генерацию
++на доступном с локальной машины NVIDIA API, а эмбеддинги и реранжирование вызывать
++на GPU-сервере через SSH-туннель. Генератор продолжает читать `LLM_BASE_URL` и
++`LLM_API_KEY`. Без RAG-переопределений сохраняется единый прокси платформы хакатона.
++Пример настроек и порядок передачи доступа: `local/teammate/` (локальные файлы вне Git).
++
+ | Настройка | По умолчанию |
+ |---|---|
+ | RAG_SEARCH_MODE | hybrid |
+diff --git a/backend/rag/config.py b/backend/rag/config.py
+index d988dfc..11db599 100644
+--- a/backend/rag/config.py
++++ b/backend/rag/config.py
+@@ -132,7 +132,7 @@ class ProxyConfig:
+         if not valid:
+             raise ValueError('Invalid proxy URL or port')
+         if not self.api_key.strip():
+-            raise ValueError('LLM_API_KEY or OPENAI_API_KEY is required')
++            raise ValueError('RAG_API_KEY, LLM_API_KEY or OPENAI_API_KEY is required')
+         if (type(self.timeout_seconds) not in (int, float)
+                 or not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0):
+             raise ValueError('RAG_API_TIMEOUT_SECONDS must be positive and finite')
+@@ -142,8 +142,8 @@ class ProxyConfig:
+     @classmethod
+     def from_env(cls, environ=None, *, require_embeddings=True, require_rerank=True):
+         env = os.environ if environ is None else environ
+-        config = cls(_value(env, 'LLM_BASE_URL', 'BASE_URL', 'OPENAI_BASE_URL'),
+-                     _value(env, 'LLM_API_KEY', 'OPENAI_API_KEY'),
++        config = cls(_value(env, 'RAG_BASE_URL', 'LLM_BASE_URL', 'BASE_URL', 'OPENAI_BASE_URL'),
++                     _value(env, 'RAG_API_KEY', 'LLM_API_KEY', 'OPENAI_API_KEY'),
+                      _value(env, 'EMB_MODEL'), _value(env, 'RERANKER_MODEL'),
+                      _number(env, 'RAG_API_TIMEOUT_SECONDS', 60, float),
+                      _number(env, 'RAG_API_MAX_RETRIES', 2))
+diff --git a/tests/test_rag_config.py b/tests/test_rag_config.py
+index da788ff..d73bcee 100644
+--- a/tests/test_rag_config.py
++++ b/tests/test_rag_config.py
+@@ -47,6 +47,34 @@ class RagConfigTests(unittest.TestCase):
+             with self.subTest(url=url), self.assertRaises(ValueError):
+                 ProxyConfig(url, 'key')
+ 
++    def test_separate_rag_endpoint_does_not_change_generator_credentials(self):
++        from agent.llm_client import ModelConfig
++        env = {'LLM_BASE_URL': 'https://integrate.api.nvidia.com/v1',
++               'LLM_API_KEY': 'generator-secret', 'LLM_MODEL': 'generator',
++               'RAG_BASE_URL': 'http://127.0.0.1:8081/v1', 'RAG_API_KEY': 'retrieval-secret',
++               'EMB_MODEL': 'BAAI/bge-m3', 'RERANKER_MODEL': 'Qwen/Qwen3-Reranker-8B'}
++        with patch.dict(os.environ, env, clear=True):
++            rag = ProxyConfig.from_env()
++            generator = ModelConfig.from_env()
++        self.assertEqual(rag.base_url, env['RAG_BASE_URL'])
++        self.assertEqual(rag.api_key, env['RAG_API_KEY'])
++        self.assertEqual(generator.base_url, env['LLM_BASE_URL'])
++        self.assertEqual(generator.api_key, env['LLM_API_KEY'])
++        self.assertNotIn(env['RAG_API_KEY'], repr(rag))
++
++    def test_empty_rag_overrides_preserve_the_platform_shared_proxy(self):
++        rag = ProxyConfig.from_env({'RAG_BASE_URL': ' ', 'RAG_API_KEY': '',
++            'LLM_BASE_URL': 'http://platform/v1', 'LLM_API_KEY': 'platform-key',
++            'EMB_MODEL': 'emb', 'RERANKER_MODEL': 'rank'})
++        self.assertEqual(rag.base_url, 'http://platform/v1')
++        self.assertEqual(rag.api_key, 'platform-key')
++
++    def test_rag_can_be_used_without_generator_configuration(self):
++        rag = ProxyConfig.from_env({'RAG_BASE_URL': 'http://retrieval/v1',
++            'RAG_API_KEY': 'retrieval-key', 'EMB_MODEL': 'emb'}, require_rerank=False)
++        self.assertEqual(rag.base_url, 'http://retrieval/v1')
++        self.assertEqual(rag.api_key, 'retrieval-key')
++
+     def test_resolver_import_is_lightweight_and_never_reads_env(self):
+         script = """
+ import os, socket, sys
