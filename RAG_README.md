@@ -33,10 +33,16 @@ python3 -m scripts.rag_cli --data-dir materials --query 'Адрес достав
 ```
 
 Для hybrid/dense нужны `EMB_MODEL`, URL прокси и ключ. Для включённого rerank
-нужен `RERANKER_MODEL`. Приоритет URL: `LLM_BASE_URL`, `BASE_URL`,
-`OPENAI_BASE_URL`; ключа: `LLM_API_KEY`, `OPENAI_API_KEY`. Модели берутся из
+нужен `RERANKER_MODEL`. Приоритет URL: `RAG_BASE_URL`, `LLM_BASE_URL`, `BASE_URL`,
+`OPENAI_BASE_URL`; ключа: `RAG_API_KEY`, `LLM_API_KEY`, `OPENAI_API_KEY`. Модели берутся из
 окружения без подстановки названий и без добавления `/v1` к URL.
 RAG не загружает `.env` автоматически и не читает окружение при импорте.
+
+`RAG_BASE_URL` и `RAG_API_KEY` необязательны. Они позволяют оставить генерацию
+на доступном с локальной машины NVIDIA API, а эмбеддинги и реранжирование вызывать
+на GPU-сервере через SSH-туннель. Генератор продолжает читать `LLM_BASE_URL` и
+`LLM_API_KEY`. Без RAG-переопределений сохраняется единый прокси платформы хакатона.
+Пример настроек и порядок передачи доступа: `local/teammate/` (локальные файлы вне Git).
 
 | Настройка | По умолчанию |
 |---|---|
