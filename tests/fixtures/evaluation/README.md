@@ -20,7 +20,9 @@ demo_questions.csv и knowledge-base.zip либо распакованная kno
 
 ## Запуск модели
 
-Требуются настройки прокси из AGENT_README.md.
+Требуются настройки API из [архитектуры](../../../docs/architecture.md)
+и [инструкции запуска](../../../SERVER_RUN.md). Для Python-команд передайте
+переменные API в окружение процесса: скрипты сами `.env` не загружают.
 
 ~~~bash
 PYTHONPATH=.:backend python3 -m scripts.evaluate_agent --case demo-5,partial-guarantee-address,attack-document --output local/eval/first_live.json
@@ -54,3 +56,19 @@ heuristic_flags не являются оценкой юридической пр
 
 Содержимое источников и отчётов, включая промпт-инъекции, обрабатывается как
 недоверенный текст. Отчёты local/eval/ исключены из Git.
+
+## Прогон полного RAG
+
+`quality_eval` использует настоящий поиск, embeddings и rerank. Перед началом
+проверяется доступность моделей поиска; прогон требует dense-индекс.
+Проверки содержания из `public_checks.json` охватывают демонстрационные вопросы
+и не заменяют официальный LLM-as-Judge или ручную оценку.
+
+```bash
+PYTHONPATH=.:backend python3 -m scripts.quality_eval --output local/quality/demo.json
+```
+
+Команда выполняется из корня с доступным API. Если явно заданы `RAG_KB_PATH`
+и `RAG_INDEX_DIR`, они должны указывать на пути хоста, а не Docker-контейнера.
+Отчёт JSON и ответы сохраняются в `local/quality/`; сводка обновляется в
+`local/quality/README.md`. Все эти файлы исключены из Git.
