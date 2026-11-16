@@ -39,3 +39,17 @@ CLI: `PYTHONPATH=.:backend python3 -m submission.solution --help`.
 RAG реализован в `backend/rag`. Сборка платформенного ZIP:
 `python3 -m scripts.build_submission --output dist/submission.zip`.
 Требования к Docker после переноса перечислены в [SERVER_RUN.md](SERVER_RUN.md).
+
+## Веб-интерфейс
+
+Рабочее место юриста: независимые диалоги, уточнение обстоятельств, ответы с
+цитатами и просмотр исходных документов. При настроенном серверном `.env`:
+
+```bash
+docker compose up --build
+```
+
+Интерфейс доступен на http://localhost; nginx направляет `/api` в backend.
+Для локальной разработки фронта: `cd frontend`, `npm ci`, `npm run dev`;
+backend запускается отдельно на порту 8000. Полный порядок запуска, подключённые
+API и ограничения описаны в [frontend/README.md](frontend/README.md).
