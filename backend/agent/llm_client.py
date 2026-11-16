@@ -12,7 +12,9 @@ from .context import ContextLimitError
 
 
 class ModelError(RuntimeError):
-    pass
+    def __init__(self, message, *, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 class DeadlineExceeded(ModelError):
@@ -186,6 +188,38 @@ status — только answered или partial, никогда draft/repair/ans
 
 }
 
+TASKS['assess'] += '''
+Перед insufficient проверь отдельно каждую часть вопроса. Для каждого найденного
+положения различай отсутствие основания и несогласие с предпосылкой пользователя.
+Противоречие между вопросом и установленным сроком/суммой — основание исправить
+предпосылку. Если источник описывает порядок определения срока, но не число,
+ответь этим порядком и явно обозначь отсутствие числа; не изобретай его.
+Не заменяй отсутствующее правило похожей нормой по другой теме.
+Не уточняй дату, если вопрос просит записанное условие, а не применимость
+на конкретный момент или вычисление календарного дня.'''
+
+for _stage in ('draft', 'repair'):
+    TASKS[_stage] += '''
+Сначала дай прямой ответ на текущий вопрос, затем только существенные условия,
+исключения и основания. Ориентир — до 150 слов без потери условий применения.
+Не добавляй соседние нормы и обязанности, если они не нужны для ответа.
+Не подменяй один юридический факт другим: получение и отзыв, право и обязанность,
+максимум и минимум, рабочие и календарные дни имеют разный смысл.
+Если число в источнике отсутствует, но установлен порядок его определения,
+объясни этот порядок и обозначь, какой документ нужен для конкретного числа.
+missing_information — массив кодов, не объектов; при отсутствии сведений [].
+claims и citations всегда массивы. Все ссылки должны подтверждать именно вывод.'''
+
+TASKS['verify'] += '''
+Проверь каждое утверждение отдельно: субъект, действие, отрицание, условие,
+срок и единица, договор, дата события и редакция. Буквальная цитата не означает,
+что пересказ из неё следует. Ответ по похожей теме не релевантен вопросу.
+Не засчитывай общеизвестную связь, которой нет в документах: правило об одном
+платеже не устанавливает размер другого платежа. Неоднозначный вывод отклони.
+Если есть ошибка, верни её в issues как строку с конкретным утверждением и
+основанием исправления. Не отклоняй правильные части только из-за ошибки в другой.
+required_missing_information — массив кодов, issues — массив строк.'''
+
 TASKS['analyze'] += '''
 Все dates и periods — массивы, при отсутствии значений [].
 evidence для даты или периода обязана включать и время, и название события:
@@ -306,8 +340,11 @@ class ProxyLLM:
                     data = json.loads(response.read(2_000_000))
                 choice = data['choices'][0]
                 if choice.get('finish_reason') == 'length':
-                    raise ModelError('Model response exceeded output token limit')
+                    raise ModelError('Model response exceeded output token limit', code='output_limit')
                 content = choice['message']['content']
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError('Empty model content')
+                content = content.strip()
                 if content.strip().startswith('```'):
                     content = '\n'.join(content.strip().splitlines()[1:-1])
                 parsed = json.loads(content)
@@ -316,7 +353,7 @@ class ProxyLLM:
                 return parsed
             except HTTPError as exc:
                 if exc.code not in (429, 500, 502, 503, 504) or attempt == self.config.retries:
-                    raise ModelError(f'Model HTTP error {exc.code}') from None
+                    raise ModelError(f'Model HTTP error {exc.code}', code=f'http_{exc.code}') from None
                 if exc.code == 429:
                     retry_pause = 15 * (attempt + 1)
                     try:
@@ -329,9 +366,12 @@ class ProxyLLM:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise DeadlineExceeded('Model time budget exhausted') from None
                 if attempt == self.config.retries:
-                    raise ModelError('Model connection failed') from None
+                    raise ModelError('Model connection failed', code='connection') from None
             except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-                raise ModelError('Model returned invalid JSON or response structure') from None
+                # One retry can recover a transient malformed generation. It is
+                # subject to the same pacing, retry count and absolute deadline.
+                if attempt >= min(self.config.retries, 1):
+                    raise ModelError('Model returned invalid JSON or response structure', code='invalid_response') from None
             pause = retry_pause
             if deadline is not None and time.monotonic() + pause >= deadline:
                 raise DeadlineExceeded('No time left for model retry')

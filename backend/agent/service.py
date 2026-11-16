@@ -1,5 +1,7 @@
 """Bounded legal assistant pipeline, shared by CSV and web adapters."""
 from dataclasses import asdict, replace
+import json
+import logging
 import re
 import time
 from legal_types import (AgentResult, Citation, Fragment, LanguageModel, Message,
@@ -17,6 +19,41 @@ from .dates import (validate_fragment, applicable, applicability,
 
 class PipelineError(ValueError):
     pass
+
+
+logger = logging.getLogger(__name__)
+
+
+def normalize_model_shape(stage, result):
+    """Accept equivalent container shapes without changing a model verdict."""
+    result = dict(result)
+    for field in ('missing_information', 'required_missing_information'):
+        values = result.get(field)
+        if isinstance(values, list):
+            # A code with an explanation means the same missing fact. Unknown
+            # codes remain subject to the existing validation, not silently added.
+            result[field] = [value['code'] if isinstance(value, dict)
+                             and isinstance(value.get('code'), str) else value
+                             for value in values]
+    if stage == 'verify':
+        issues = result.get('issues', [])
+        if isinstance(issues, (str, dict)):
+            issues = [issues] if issues else []
+        if isinstance(issues, list):
+            # Structured reasons must reach repair rather than cause a technical
+            # failure. Preserve the entire reason; never discard an objection.
+            result['issues'] = [json.dumps(issue, ensure_ascii=False) if isinstance(issue, dict)
+                                else issue for issue in issues]
+    if stage in ('draft', 'repair'):
+        claims = result.get('claims')
+        if isinstance(claims, dict):
+            claims = [claims]
+        if isinstance(claims, list):
+            result['claims'] = [
+                {**claim, 'citations': [claim['citations']]}
+                if isinstance(claim, dict) and isinstance(claim.get('citations'), dict)
+                else claim for claim in claims]
+    return result
 
 
 def strings(value) -> list[str]:
@@ -113,10 +150,16 @@ class LegalAgent:
             request_body(model_config, stage, payload), request_body(model_config, stage, base),
             model_config.max_request_bytes)
         bounded = getattr(self.model, 'complete_with_deadline', None)
-        result = bounded(stage, payload, deadline) if callable(bounded) else self.model.complete(stage, payload)
+        try:
+            result = bounded(stage, payload, deadline) if callable(bounded) else self.model.complete(stage, payload)
+        except Exception as exc:
+            # Stage labels contain no user text, provider response or credentials.
+            exc.agent_stage = stage
+            raise
         self._check_deadline(deadline)
         if not isinstance(result, dict):
             raise PipelineError('Model response must be an object')
+        result = normalize_model_shape(stage, result)
         return resolve_citations(result, options) if options else result
 
     @staticmethod
@@ -201,15 +244,23 @@ class LegalAgent:
                     # or reuse a candidate verified against a different source set.
                     search_top_k = max(1, min(search_top_k // 2, len(found) // 2))
                     continue
-        except (DeadlineExceeded, TimeoutError):
+        except (DeadlineExceeded, TimeoutError) as exc:
+            logger.warning('agent_failure stage=%s error=%s code=%s searches=%d',
+                           getattr(exc, 'agent_stage', 'pipeline'), type(exc).__name__,
+                           getattr(exc, 'code', None), count)
             return AgentResult('insufficient_evidence',
                 'Не удалось завершить проверку ответа в отведённое время.',
                 search_count=count, verification='time_limit')
-        except ContextLimitError:
+        except ContextLimitError as exc:
+            logger.warning('agent_failure stage=%s error=%s searches=%d',
+                           getattr(exc, 'agent_stage', 'context'), type(exc).__name__, count)
             return AgentResult('insufficient_evidence',
                 'Объём данных превышает лимит обработки. Уточните вопрос или сократите историю диалога.',
                 search_count=count, verification='context_limit')
-        except (ModelError, PipelineError, ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError):
+        except (ModelError, PipelineError, ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError) as exc:
+            logger.warning('agent_failure stage=%s error=%s code=%s searches=%d',
+                           getattr(exc, 'agent_stage', 'pipeline'), type(exc).__name__,
+                           getattr(exc, 'code', None), count)
             # Technical failures return a fixed message without exception details.
             return AgentResult('insufficient_evidence',
                 'Не удалось завершить проверку ответа из-за технической ошибки. Повторите запрос позже.',
