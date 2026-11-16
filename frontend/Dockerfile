@@ -2,18 +2,18 @@ FROM node:20-alpine AS build
 
 WORKDIR /app
 
-ARG VITE_API_URL
+ARG VITE_API_URL=/api
 ENV VITE_API_URL=$VITE_API_URL
 
 COPY package.json .
 COPY package-lock.json .
 
-RUN apk update && npm ci
+RUN npm ci
 
 COPY . .
 RUN npm run build
 
-FROM nginx:stable-alpine
+FROM nginx:1.24.0-alpine
 
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY --from=build /app/nginx.conf /etc/nginx/conf.d/default.conf

@@ -1,6 +1,21 @@
-node_modules
-dist
-.git
+# Frontend is built from its own Docker context
 .env
 .env.*
+*.env
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+node_modules
+dist
+build
+coverage
+.vite
+.turbo
+.parcel-cache
+.eslintcache
+storybook-static
 *.log
+.git
+.vscode
+.idea

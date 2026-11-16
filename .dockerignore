@@ -1,0 +1,54 @@
+# Repository metadata and local tooling
+.git
+.codex
+.agents
+.aws
+.ssh
+.vscode
+.idea
+AGENTS.md
+
+# Environment files and credentials are supplied at runtime
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.env
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/.ssh
+local
+
+# Dependencies, caches and generated files
+.venv
+venv
+**/node_modules
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.cache
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.vite
+**/.turbo
+**/dist
+**/build
+**/coverage
+**/*.log
+**/*.sqlite
+**/*.tmp
+.coverage
+.coverage.*
+htmlcov
+docker-data
+evaluation_runs
+submission.csv
+mock_output.csv
+
+# The backend receives the corpus through a read-only Compose mount
+materials
+tests
+backend/legal_types.py

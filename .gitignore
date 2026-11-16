@@ -38,6 +38,7 @@ frontend/storybook-static/
 # Environment files and credentials
 .env
 .env.*
+!.env.example
 *.env
 
 # Local agent instructions
