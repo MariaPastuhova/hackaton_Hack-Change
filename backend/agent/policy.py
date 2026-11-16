@@ -2,7 +2,7 @@
 from datetime import date
 import calendar
 import re
-from legal_types import EventDate, EventPeriod, SearchFilters
+from legal_types import EventDate, EventPeriod, SearchFilters, Message
 
 
 KINDS = ('legal_as_of', 'contract_signed', 'specification_signed', 'delivery')
@@ -83,6 +83,17 @@ def evidence_is_user_text(evidence, user_texts):
         normalized(evidence) in normalized(text) for text in user_texts)
 
 
+def company_evidence_is_user_text(evidence, user_texts):
+    """Quote glyphs may differ around names; names and legal forms may not.
+
+    This applies only to user entity evidence, never to legal source citations.
+    """
+    if not isinstance(evidence, str):
+        return False
+    unquote = lambda text: text.translate(str.maketrans({c:' ' for c in '«»"“”„'}))
+    return evidence_is_user_text(unquote(evidence), [unquote(text) for text in user_texts])
+
+
 def user_evidence_texts(question, history):
     """CSV can embed labelled dialogue inside one question field."""
     result = []
@@ -94,6 +105,24 @@ def user_evidence_texts(question, history):
             result.extend(parts[i + 1].strip() for i in range(1, len(parts), 2)
                           if parts[i].casefold() in ('пользователь', 'user'))
     return result
+
+
+def split_dialogue(question, history):
+    """Normalize the explicit CSV dialogue format without trusting assistant facts.
+
+    Only a complete dialogue starting with a user and ending with a user is split.
+    Ordinary text and malformed/trailing assistant messages stay unchanged.
+    """
+    parts = re.split(r'(?im)^\s*(Пользователь|User|Ассистент|Assistant)\s*:', question)
+    if parts[0].strip() or len(parts) < 7:
+        return question, list(history)
+    turns = [Message('user' if parts[i].casefold() in ('пользователь', 'user') else 'assistant',
+                     parts[i+1].strip()) for i in range(1, len(parts), 2)]
+    if (turns[0].role != 'user' or turns[-1].role != 'user'
+            or not any(t.role == 'assistant' for t in turns)
+            or any(not t.content for t in turns)):
+        return question, list(history)
+    return turns[-1].content, [*history, *turns[:-1]]
 
 
 def date_kind_grounded(kind, evidence):
@@ -149,17 +178,89 @@ def grounded_period(item, user_texts):
     return EventPeriod(item['kind'], start, end, precision, evidence)
 
 
+def explicit_period_candidates(user_texts):
+    """Conservative fallback for an omitted month/year, never an invented day.
+
+    Reuse the same evidence validator as model extraction. Multiple event kinds,
+    explicit days and ambiguous dates in a sentence are deliberately not inferred.
+    """
+    result = []
+    for text in user_texts:
+        for sentence in re.split(r'(?<=[.!?])\s+|\n', text):
+            if not sentence.strip() or len(sentence) > 500:
+                continue
+            # This fallback only recovers literal, positive period statements.
+            # Bounds, negations and uncertain questions require model analysis.
+            if re.search(r'\b(?:не|ли|до|после|ранее|позднее|раньше|позже|неизвестно|возможно)\b', sentence.casefold()):
+                continue
+            if 'договор' in sentence.casefold() and 'спецификац' in sentence.casefold():
+                continue
+            kinds = [kind for kind in KINDS if date_kind_grounded(kind, sentence)]
+            if len(kinds) != 1:
+                continue
+            for month, form in enumerate(MONTH_FORMS, 1):
+                for match in re.finditer(r'\b'+form+r'\s+(\d{4})\b', sentence.casefold()):
+                    item = {'kind': kinds[0], 'precision': 'month',
+                            'value': f'{match.group(1)}-{month:02d}', 'evidence': sentence.strip()}
+                    if grounded_period(item, user_texts) is not None:
+                        result.append(item)
+            if not any(re.search(r'\b'+form+r'\b', sentence.casefold()) for form in MONTH_FORMS):
+                for match in re.finditer(r'\b(\d{4})\s+год\w*\b', sentence.casefold()):
+                    item = {'kind': kinds[0], 'precision': 'year',
+                            'value': match.group(1), 'evidence': sentence.strip()}
+                    if grounded_period(item, user_texts) is not None:
+                        result.append(item)
+    return result[:16]
+
+
+def explicit_date_candidates(user_texts):
+    """Recover an omitted exact event date, with the same conservative evidence rules."""
+    result = []
+    for text in user_texts:
+        for sentence in re.split(r'(?<=[.!?])\s+|\n', text):
+            if (not sentence.strip() or len(sentence) > 500
+                    or re.search(r'\b(?:не|ли|до|после|ранее|позднее|раньше|позже|неизвестно|возможно)\b',sentence.casefold())
+                    or not one_explicit_date(sentence)
+                    or ('договор' in sentence.casefold() and 'спецификац' in sentence.casefold())):
+                continue
+            kinds = [kind for kind in KINDS if date_kind_grounded(kind,sentence)]
+            if len(kinds) != 1:
+                continue
+            iso = re.search(r'\b\d{4}-\d{2}-\d{2}\b',sentence)
+            numeric = re.search(r'\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b',sentence)
+            russian = re.search(r'\b(\d{1,2})\s+('+'|'.join(MONTHS)+r')\s+(\d{4})\b',sentence.casefold())
+            try:
+                value = (date.fromisoformat(iso.group()) if iso else
+                         date(int(numeric[3]),int(numeric[2]),int(numeric[1])) if numeric else
+                         date(int(russian[3]),MONTHS.index(russian[2])+1,int(russian[1])) if russian else None)
+            except ValueError:
+                continue
+            if value is not None:
+                result.append({'kind':kinds[0],'value':value.isoformat(),'evidence':sentence.strip()})
+    return result[:16]
+
+
 def grounded_analysis(raw, question, user_texts):
-    filters = raw.get('filters') if isinstance(raw.get('filters'), dict) else {}
-    evidence = raw.get('filter_evidence') if isinstance(raw.get('filter_evidence'), dict) else {}
+    def mapping(value):
+        # Some compatible models return a singleton list instead of an object.
+        # Accept only this unambiguous shape; evidence validation below is unchanged.
+        if isinstance(value, dict):
+            return value
+        if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
+            return value[0]
+        return {}
+    filters = mapping(raw.get('filters'))
+    evidence = mapping(raw.get('filter_evidence'))
     values, rejected = {}, False
     for name in ('contract_id', 'counterparty'):
         value, quote = filters.get(name), evidence.get(name)
         if value is None:
             values[name] = None
             continue
+        evidence_valid = (company_evidence_is_user_text(quote, user_texts) if name == 'counterparty'
+                          else evidence_is_user_text(quote, user_texts))
         valid = (isinstance(value, str) and len(value) <= 200
-                 and evidence_is_user_text(quote, user_texts)
+                 and evidence_valid
                  and contained(value, quote, company=name == 'counterparty'))
         if valid and name == 'counterparty' and company_identity(value)[0]:
             # An explicit legal form must match the evidence.
@@ -169,6 +270,8 @@ def grounded_analysis(raw, question, user_texts):
         values[name] = value if valid else None
         rejected |= not valid
     proposed_dates = raw.get('dates', [])
+    if proposed_dates == [] and raw.get('periods',[]) == [] and not filters.get('event_date'):
+        proposed_dates = explicit_date_candidates(user_texts)
     if not isinstance(proposed_dates, list) or len(proposed_dates) > 16:
         proposed_dates, rejected = [], True
     dates = []
@@ -193,6 +296,9 @@ def grounded_analysis(raw, question, user_texts):
         else:
             rejected = True
     proposed_periods = raw.get('periods', [])
+    # Fill omissions only. Do not silently replace a conflicting/invalid model fact.
+    if proposed_periods == [] and raw.get('dates', []) == []:
+        proposed_periods = explicit_period_candidates(user_texts)
     if not isinstance(proposed_periods, list) or len(proposed_periods) > 16:
         proposed_periods, rejected = [], True
     periods = []
@@ -216,6 +322,13 @@ def grounded_analysis(raw, question, user_texts):
     validity_event = 'legal_as_of' if as_of or any(p.kind == 'legal_as_of' for p in periods) else None
     proposed_event = raw.get('validity_event')
     validity_evidence = raw.get('validity_evidence')
+    historical_question = bool(re.search(
+        r'нужно ли было|требовал\w* ли|на момент|на дату|действовал|тогда', question.casefold()))
+    if proposed_event is None and historical_question and not conflicting:
+        event_kinds = {f.kind for f in (*dates, *periods)}
+        if len(event_kinds) == 1:
+            proposed_event = next(iter(event_kinds))
+            validity_evidence = question
     if proposed_event is not None and proposed_event != 'legal_as_of':
         historical = (evidence_is_user_text(validity_evidence, user_texts)
             and bool(re.search(r'нужно ли было|требовал\w* ли|на момент|на дату|действовал|тогда',
@@ -229,7 +342,7 @@ def grounded_analysis(raw, question, user_texts):
     result = SearchFilters(**values, event_date=as_of, dates=dates, periods=periods,
                            validity_event=validity_event)
     fallback = '\n'.join(user_texts)[-12000:]
-    query = raw.get('query')
+    query = raw.get('query', raw.get('search_query'))
     if rejected or not isinstance(query, str) or not query.strip() or len(query) > 12000:
         query = fallback
     # Subsequent stages receive grounded fields instead of raw extraction output.
@@ -237,6 +350,9 @@ def grounded_analysis(raw, question, user_texts):
             'counterparty': result.counterparty, 'event_date': as_of},
             'dates': [f.__dict__ for f in dates], 'periods': [p.__dict__ for p in periods],
             'validity_event': validity_event, 'rejected_constraints': rejected}
+    safe['answer_scope'] = ('historical' if validity_event else 'unspecified_date'
+        if historical_question or re.search(r'сегодня|сейчас|на данный момент|на текущую дату', question.casefold())
+        else 'document_content')
     return safe, result, fallback
 
 

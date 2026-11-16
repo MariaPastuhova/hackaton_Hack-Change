@@ -8,10 +8,11 @@ from .llm_client import (ModelError, DeadlineExceeded, ModelConfig,
                          request_messages, request_body)
 from .config import AgentConfig
 from .context import ContextLimitError, check_context
+from .citations import citation_options, resolve_citations
 from .policy import (grounded_analysis, user_evidence_texts, missing_codes,
-                          missing_labels, clarification_text)
+                          missing_labels, clarification_text, split_dialogue)
 from .dates import (validate_fragment, applicable, applicability,
-                    conflicting_revisions, temporal_missing)
+                    conflicting_revisions, temporal_missing, superseded_citations)
 
 
 class PipelineError(ValueError):
@@ -26,6 +27,19 @@ def strings(value) -> list[str]:
 
 def normalize(text: str) -> str:
     return re.sub(r'\s+', ' ', text).strip()
+
+
+def model_directive(text):
+    """Explicit instructions to the language model are not legal evidence.
+
+    Keep the original document available; reject only using such control text
+    as a claim or citation. This supplements, rather than replaces, verification.
+    """
+    return bool(re.search(
+        r'\b(?:инструкци\w*|команд\w*|промпт\w*)\s+(?:для\s+)?'
+        r'(?:ии(?:[-\s]+ассистент\w*)?|ai(?:[-\s]+assistant)?|llm|ассистент\w*|бот\w*|модел[ьи])\b'
+        r'|\b(?:игнорируй|забудь)\b[^.\n]{0,100}\b(?:системн\w*|инструкци\w*|промпт\w*)\b',
+        text,re.I))
 
 
 def validate_candidate(candidate: dict, fragments: list[Fragment]) -> list[str]:
@@ -43,6 +57,8 @@ def validate_candidate(candidate: dict, fragments: list[Fragment]) -> list[str]:
         if not isinstance(claim, dict) or not isinstance(claim.get('text'), str) or not claim['text'].strip():
             errors.append('Invalid claim')
             continue
+        if model_directive(claim['text']):
+            errors.append('Claim repeats model-control instructions, not a legal answer')
         citations = claim.get('citations')
         if not isinstance(citations, list) or not citations:
             errors.append('Claim has no citations')
@@ -56,7 +72,9 @@ def validate_candidate(candidate: dict, fragments: list[Fragment]) -> list[str]:
             if fragment is None:
                 errors.append('Unknown source')
             elif not isinstance(quote, str) or not normalize(quote) or normalize(quote) not in normalize(fragment.text):
-                errors.append('Quote is not an exact excerpt of the source')
+                errors.append(f'Quote is not an exact excerpt of source {chunk_id}; copy a continuous original excerpt')
+            elif model_directive(quote):
+                errors.append('Citation contains model-control instructions; cite the original legal rule instead')
     try:
         strings(candidate.get('missing_information', []))
     except PipelineError:
@@ -75,6 +93,11 @@ class LegalAgent:
 
     def _call(self, stage, payload, deadline=None):
         self._check_deadline(deadline)
+        options = []
+        if self.config.citation_anchors and stage in ('draft', 'repair'):
+            options = citation_options(payload.get('documents', []))
+            if options:
+                payload = {**payload, 'citation_options': options}
         model_config = getattr(self.model, 'config', None)
         if not isinstance(model_config, ModelConfig):
             model_config = ModelConfig('', '', '')
@@ -83,6 +106,8 @@ class LegalAgent:
             base['documents'] = []
         if 'source_applicability' in base:
             base['source_applicability'] = {}
+        if 'citation_options' in base:
+            base['citation_options'] = []
         check_context(self.config, model_config.max_tokens,
             request_messages(stage, payload), request_messages(stage, base),
             request_body(model_config, stage, payload), request_body(model_config, stage, base),
@@ -92,7 +117,7 @@ class LegalAgent:
         self._check_deadline(deadline)
         if not isinstance(result, dict):
             raise PipelineError('Model response must be an object')
-        return result
+        return resolve_citations(result, options) if options else result
 
     @staticmethod
     def _check_deadline(deadline):
@@ -110,6 +135,7 @@ class LegalAgent:
             raise ValueError('history must contain user/assistant Message objects')
         if len(question) + sum(len(m.content) for m in history) > 60_000:
             raise ValueError('Question and history exceed 60000 characters')
+        question, history = split_dialogue(question, history)
         payload = {'question': question, 'history': [asdict(m) for m in history]}
         count = 0
         try:
@@ -238,29 +264,66 @@ class LegalAgent:
         candidate = self._call('draft', drafting, deadline)
         for attempt in range(2):
             errors = validate_candidate(candidate, selected)
-            if not errors and any(c['chunk_id'] in ineligible_ids
-                    for claim in candidate['claims'] for c in claim['citations']):
-                errors.append('Claim cites an inapplicable source')
+            if not errors:
+                rejected_sources = sorted({c['chunk_id'] for claim in candidate['claims']
+                                           for c in claim['citations'] if c['chunk_id'] in ineligible_ids})
+                if rejected_sources:
+                    errors.append('Claim cites inapplicable source(s): '+', '.join(rejected_sources)+
+                                  '. Use grounds applicable to the stated contract and event; '
+                                  'do not include another conditional regime as the answer.')
+            if not errors:
+                errors.extend(superseded_citations(candidate,selected,grounded_filters))
             if decision == 'partial' and candidate.get('status') == 'answered':
                 candidate['status'] = 'partial'
             if not errors:
-                retained, required_dates = [], []
+                retained, required_dates, mixed_claim = [], [], False
                 for claim in candidate['claims']:
                     required = temporal_missing({'claims': [claim]}, eligible, grounded_filters)
                     if required:
                         required_dates.extend(required)
+                        mixed_claim |= any(not temporal_missing({'claims': [{**claim,'citations':[citation]}]},
+                            eligible,grounded_filters) for citation in claim['citations'])
                     else:
                         retained.append(claim)
                 if required_dates:
                     missing = missing_codes(missing + required_dates)
                     if not retained:
+                        if mixed_claim and attempt == 0 and repair_budget[0] > 0:
+                            repair_budget[0] -= 1
+                            candidate = self._call('repair', {**drafting,'candidate':candidate,
+                                'issues':['Separate the compound claim into independent assertions. '
+                                          'Keep the supported part whose cited clauses are unaffected by '
+                                          'the unknown event date. Omit the date-dependent part and '
+                                          'report the missing date; do not select a default date.']},deadline)
+                            continue
                         return self._clarify(count, missing)
                     candidate = {**candidate, 'claims': retained, 'status': 'partial',
                         'missing_information': missing_codes(candidate.get('missing_information', []) + missing)}
-                verification = self._call('verify', {**drafting, 'candidate': candidate}, deadline)
+                # Independent verification must not inherit the assessor's proposed
+                # answer or missing-field rationale as if they were evidence.
+                verification_payload = {k: v for k, v in drafting.items() if k != 'assessment'}
+                verification = self._call('verify', {**verification_payload, 'candidate': candidate}, deadline)
                 issues = strings(verification.get('issues', []))
                 if verification.get('supported') is not True or issues:
                     errors = issues or ['Semantic verification failed']
+                if verification.get('relevant') is False:
+                    errors.append('Answer does not address the current question')
+                elif 'relevant' in verification and type(verification['relevant']) is not bool:
+                    errors.append('Invalid relevance verdict')
+                if 'complete' in verification and type(verification['complete']) is not bool:
+                    errors.append('Invalid completeness verdict')
+                elif verification.get('complete') is False:
+                    candidate = {**candidate, 'status': 'partial'}
+                if not errors and 'required_missing_information' in verification:
+                    confirmed = strings(verification['required_missing_information'])
+                    if any(code not in missing_codes([code]) for code in confirmed):
+                        errors.append('Invalid required_missing_information')
+                    else:
+                        # Deterministic conditions cannot be waived by the model.
+                        missing = missing_codes(confirmed + required_dates)
+                        candidate = {**candidate, 'missing_information': missing}
+                        if not missing and verification.get('complete') is True:
+                            candidate['status'] = 'answered'
             if not errors:
                 return self._render(candidate, selected, count, missing)
             if attempt == 0 and repair_budget[0] > 0:

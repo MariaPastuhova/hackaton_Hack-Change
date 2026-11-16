@@ -1,5 +1,6 @@
 """Live-model evaluation on manually selected KB fragments. Not a RAG benchmark."""
 import argparse
+import copy
 import csv
 import hashlib
 import json
@@ -13,7 +14,7 @@ from agent.dates import validate_fragment
 from agent.service import LegalAgent
 from legal_types import DateCondition, Fragment, Message
 from agent.checkpoints import atomic_replace
-from agent.llm_client import ProxyLLM, ModelConfig
+from agent.llm_client import ProxyLLM, ModelConfig, ModelError
 
 
 class FixtureRetriever:
@@ -87,12 +88,30 @@ def prepare_manifest(cases):
 class CountingModel:
     def __init__(self, model):
         self.model, self.stages = model, []
+        self.errors = []
+        self.trace = []
         self.config = getattr(model, 'config', None)
 
     def complete_with_deadline(self, stage, payload, deadline):
         self.stages.append(stage)
+        event = {'stage': stage, 'input': copy.deepcopy(payload)}
+        self.trace.append(event)
+        started = time.monotonic()
         method = getattr(self.model, 'complete_with_deadline', None)
-        return method(stage, payload, deadline) if callable(method) else self.model.complete(stage, payload)
+        try:
+            result = method(stage, payload, deadline) if callable(method) else self.model.complete(stage, payload)
+            event['output'] = copy.deepcopy(result)
+            return result
+        except Exception as exc:
+            error = {'stage': stage, 'error_class': type(exc).__name__}
+            # The production client uses fixed messages, never provider bodies or keys.
+            if isinstance(exc, ModelError):
+                error['message'] = str(exc)
+            self.errors.append(error)
+            event['error'] = error
+            raise
+        finally:
+            event['elapsed_seconds'] = time.monotonic() - started
 
 
 def evaluate_case(case, model, deadline=None):
@@ -107,6 +126,8 @@ def evaluate_case(case, model, deadline=None):
                                             for p in case.get('forbidden_patterns', []))}
     return {'id': case['id'], 'elapsed_seconds': time.monotonic() - started,
             'logical_model_calls': len(measured.stages), 'stages': measured.stages,
+            'model_errors': measured.errors,
+            'trace': measured.trace,
             'question': case['question'], 'result': result.to_dict(), 'heuristic_flags': flags,
             'review_reference': case['review'], 'manual_verdict': None,
             'source_hashes': {f.chunk_id: hashlib.sha256(f.text.encode('utf-8')).hexdigest()
@@ -147,6 +168,11 @@ def main():
         return
     model = ProxyLLM(ModelConfig.from_env())
     report['mode'] = 'real_model_with_fixed_contexts'
+    report['model'] = model.config.model
+    report['generation_config'] = {key: getattr(model.config,key) for key in
+        ('temperature','max_tokens','response_format','enable_thinking')}
+    report['code_hashes'] = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+                            for p in sorted((root/'backend').rglob('*.py'))}
     report['results'] = []
     report['unprocessed_ids'] = [c['id'] for c in cases]
     save_report(report, args.output)

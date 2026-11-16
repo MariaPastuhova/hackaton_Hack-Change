@@ -144,6 +144,58 @@ def conflicting_revisions(fragments):
     return False
 
 
+def citation_affects_clauses(fragment, quote, clauses):
+    """Locate the cited rule even when RAG returned a whole document (clause=None)."""
+    def affected(clause):
+        return any(clause == c or clause.startswith(c+'.') for c in clauses)
+    if fragment.clause:
+        if affected(fragment.clause):
+            return True
+        if not any(c.startswith(fragment.clause+'.') for c in clauses):
+            return False
+        # A parent section can contain both affected and unaffected child clauses.
+    headings = list(re.finditer(r'(?m)^\s*(\d+(?:\.\d+)*)\.\s+', fragment.text))
+    ranges = [(m.start(), headings[i+1].start() if i+1 < len(headings) else len(fragment.text))
+              for i,m in enumerate(headings) if affected(m.group(1))]
+    if not ranges:
+        # Cannot prove that a citation in an unstructured document is unaffected.
+        return True
+    chars, origins = [], []
+    for part in re.finditer(r'\s+|\S+', fragment.text):
+        if part.group().isspace():
+            if chars:
+                chars.append(' '); origins.append(part.start())
+        else:
+            chars.extend(part.group()); origins.extend(range(part.start(), part.end()))
+    text, excerpt = ''.join(chars), normalized(quote)
+    return any(origins[m.start()] < end and start <= origins[m.end()-1]
+               for m in re.finditer(re.escape(excerpt), text) for start,end in ranges)
+
+
+def superseded_citations(candidate, fragments, filters):
+    """Reject an old clause only when an explicit amendment condition is satisfied.
+
+    This is citation-scoped: unaffected clauses in the same original document
+    remain usable. No effective date is invented for unconditional amendments.
+    """
+    index = {f.chunk_id:f for f in fragments}
+    errors = []
+    for amendment in fragments:
+        if (not amendment.amends_document_id or not amendment.amended_clauses
+                or not amendment.date_conditions
+                or condition_state(amendment,filters)[0] != 'applicable'
+                or applicability(amendment,filters)['status'] == 'not_applicable'):
+            continue
+        for claim in candidate['claims']:
+            for citation in claim['citations']:
+                source = index[citation['chunk_id']]
+                if (source.document_id == amendment.amends_document_id
+                        and citation_affects_clauses(source,citation['quote'],amendment.amended_clauses)):
+                    errors.append(f'Cited clause in {source.chunk_id} is replaced for the stated event '
+                                  f'by applicable amendment {amendment.chunk_id}; use the amended rule')
+    return errors
+
+
 def temporal_missing(candidate, fragments, filters):
     """Only cited affected clauses trigger deterministic date clarification."""
     index = {f.chunk_id: f for f in fragments}
@@ -160,8 +212,9 @@ def temporal_missing(candidate, fragments, filters):
         state, required = condition_state(amendment, filters)
         if state != 'unknown':
             continue
-        affected = any(index[c].document_id == amendment.amends_document_id
-                       and index[c].clause in amendment.amended_clauses for c in used)
+        affected = any(index[c['chunk_id']].document_id == amendment.amends_document_id
+                       and citation_affects_clauses(index[c['chunk_id']], c['quote'], amendment.amended_clauses)
+                       for claim in candidate['claims'] for c in claim['citations'])
         if amendment.chunk_id in used or affected:
             missing.extend(required)
     return list(dict.fromkeys(missing))

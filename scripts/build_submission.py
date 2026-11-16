@@ -12,6 +12,7 @@ MODULES = {
     'agent.checkpoints': 'agent_checkpoints',
     'agent.config': 'agent_config',
     'agent.context': 'agent_context',
+    'agent.citations': 'agent_citations',
     'agent.dates': 'agent_dates',
     'agent.factory': 'agent_factory',
     'agent.llm_client': 'agent_llm_client',
